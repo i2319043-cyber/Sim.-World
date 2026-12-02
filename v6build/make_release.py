@@ -10,7 +10,7 @@ PNG намеренно упаковываются без сжатия (они у
 import os, zipfile, hashlib, glob
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = os.path.join(ROOT, "evolution_v6_lite_32.zip")
+OUT = os.path.join(ROOT, "evolution_v6_lite_33.zip")
 
 TOP = ["evolution_sim_v6.html", "evolution_sim_v5.html", "REPORT_v6_3d.md", "HANDOFF.md"]
 BUILD = ["engine.js", "build_v6.py", "make_release.py", "painted_manifest.js", "people_manifest.js",
@@ -32,12 +32,9 @@ def main():
     for pat in QA_GLOB:
         for p in sorted(glob.glob(os.path.join(ROOT, pat))):
             files.append((p, "qa/" + os.path.basename(p)))
-    # кадры этапов 30 и 31
-    for name in ["v6_s32_day.png", "v6_s32_dusk.png", "v6_s32_night.png",
-                 "v6_s32_gameplay.png", "v6_s32_mid_fixed.png"]:
-        p = os.path.join(ROOT, "qa", name)
-        if os.path.exists(p):
-            files.append((p, "qa/" + name))
+    # кадры показа пяти эпох (этап 33) — по паре на эпоху
+    for p in sorted(glob.glob(os.path.join(ROOT, "qa", "v6_ep_*.png"))):
+        files.append((p, "qa/" + os.path.basename(p)))
     for p in sorted(glob.glob(os.path.join(ROOT, "qa", "v6_s30_*.png"))):
         files.append((p, "qa/" + os.path.basename(p)))
 

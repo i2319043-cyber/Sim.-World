@@ -6,7 +6,11 @@
 import asyncio, sys
 from playwright.async_api import async_playwright
 
-HTML = "file:///home/user/evolution_sim_v6.html"
+# путь к сборке можно переопределить — для отрицательного контроля
+# (python3 qa/qa_v6_smoke.py /tmp/neg.html)
+HTML = (sys.argv[1] if len(sys.argv) > 1
+        else "/home/user/evolution_sim_v6.html")
+HTML = "file://" + HTML if not HTML.startswith("file://") else HTML
 ok, fail = 0, 0
 def check(cond, label):
     global ok, fail
@@ -71,6 +75,35 @@ async def main():
         check(st2["en"] is False and not st2["cls"] and st2["vis"] == "visible", "3D отключается, 2D-канвас виден")
         await pg.click("#btnMode3D"); await pg.wait_for_timeout(350)
         check(await pg.evaluate("__V6.enabled && document.body.classList.contains('mode3d')"), "3D включается обратно")
+
+        print("застройка следует за стадией поселения (этап 33):")
+        # Симптом из этапа 33: 3D-сцена строится один раз при gfx.ready и не
+        # перестраивается при росте стадии — на старте в «Цифровой эре»
+        # рисовались три лачуги при стадии 6 и 12 зданиях в данных.
+        # сцена должна быть собрана под ТЕКУЩУЮ стадию, а не под ту, что была при первом кадре
+        synced = await pg.evaluate("""() => ({
+            liveStage: sim.settlement.stageLevel,
+            builtStage: __V6.builtStage,
+            liveBuildings: (sim.buildings || []).length,
+            builtBuildings: __V6.builtBuildings
+        })""")
+        check(synced["builtStage"] == synced["liveStage"],
+              f"3D-сцена собрана под текущую стадию ({synced['builtStage']} = {synced['liveStage']})")
+        check(synced["builtBuildings"] == synced["liveBuildings"],
+              f"зданий в сцене столько же, сколько в данных ({synced['builtBuildings']} = {synced['liveBuildings']})")
+        # поднимаем стадию штатной функцией и ждём пару кадров — сцена должна догнать
+        grew = await pg.evaluate("""() => new Promise(res => {
+            syncSettlementProgression(true);
+            const want = sim.settlement.stageLevel;
+            let n = 0;
+            const tick = () => {
+                if (__V6.builtStage === want || n++ > 90) return res({ want, built: __V6.builtStage, n });
+                requestAnimationFrame(tick);
+            };
+            requestAnimationFrame(tick);
+        })""")
+        check(grew["built"] == grew["want"],
+              f"рост стадии перестраивает сцену ({grew['built']} = {grew['want']}, кадров {grew['n']})")
 
         print("погода (дождь/снег/шторм не роняют кадр):")
         check(await pg.evaluate("() => !!document.getElementById('flash3d')"), "слой вспышки flash3d создан")

@@ -31,7 +31,7 @@
             sky: null, skyTex: null, skyBand: 99,
             sun: null, moon: null, glow: null, clouds: [], cloudTex: null,
             hemi: null, dir: null,
-            treeMesh: null, treeAtlas: null, treeSeason: -1, treeCount: 0,
+            treeMesh: null, treeAtlas: null, treeSeason: -1, treeCount: 0, stageLevel: -1,
             staticShadows: null,
             houses: [], buildings: [], people: new Map(), animals: new Map(), fires: [],
             personCursor: 0, animalCursor: 0, lastT: 0, dprSet: 0,
@@ -1365,6 +1365,9 @@
         }
         function rebuild() {
             if (!V.ready || !gfx.ready || !gfx.H) return;
+            // под какую стадию поселения реально собрана сцена — для автотестов
+            V.stageBuilt = sim.settlement?.stageLevel || 1;
+            V.nBuildings = (sim.buildings || []).length;
             if (V.world) { V.scene.remove(V.world); disposeGroup(V.world); }
             const world = new THREE.Group();
             V.world = world;
@@ -1598,7 +1601,14 @@
                     c.position.x += dt * (6 + (i % 3) * 2.4);
                     if (c.position.x > 3000) c.position.x = -300;
                 }
-                if (V.treeSeason !== sim.seasonIndex && V.world) rebuild();
+                // Стадия поселения тоже меняет застройку (дома рисуются по level).
+                // Без этого старт в поздней эпохе показывал 3 лачуги при стадии 6.
+                const stageNow = sim.settlement?.stageLevel || 1;
+                if ((V.treeSeason !== sim.seasonIndex || V.stageLevel !== stageNow) && V.world) {
+                    V.stageLevel = stageNow;
+                    V.treeSeason = sim.seasonIndex;   // rebuild() пересоберёт атлас деревьев сам
+                    rebuild();
+                }
                 syncPeople(now); syncAnimals(now); syncFires(); updateSelection();
                 const targetDpr = (gfx.q <= 1 ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.5));
                 if (Math.abs(targetDpr - V.dprSet) > 0.02) { V.dprSet = targetDpr; V.renderer.setPixelRatio(targetDpr); }
@@ -1691,6 +1701,9 @@
             get enabled() { return V.enabled; },
             get ready() { return V.ready; },
             get failReason() { return V.failReason; },
+            // что реально собрано в 3D-сцене (для автотестов)
+            get builtStage() { return V.stageBuilt || 0; },
+            get builtBuildings() { return V.nBuildings || 0; },
             cam: V.cam,
             // отладка/авто-тесты: проекция мировой точки (x,y) в экранные пиксели канваса
             project: (x, y) => {
