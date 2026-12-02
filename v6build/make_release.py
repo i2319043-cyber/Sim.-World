@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Сборка сдаточного архива evolution_v6_lite_32.zip (в корне репозитория).
+
+Состав = как в HANDOFF: игра + v5 + v6build/ + qa/ (скрипты и кадры) + доки.
+В архив НЕ попадает art_src/ (~57 МБ) — он лежит отдельным art_src.zip на Диске.
+PNG намеренно упаковываются без сжатия (они уже сжаты) — быстрее и без потерь.
+
+Запуск:  python3 v6build/make_release.py
+"""
+import os, zipfile, hashlib, glob
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT = os.path.join(ROOT, "evolution_v6_lite_32.zip")
+
+TOP = ["evolution_sim_v6.html", "evolution_sim_v5.html", "REPORT_v6_3d.md", "HANDOFF.md"]
+BUILD = ["engine.js", "build_v6.py", "make_release.py", "painted_manifest.js", "people_manifest.js",
+         "animals_manifest.js", "splash_uri.txt", "three.min.js", "package.json", "package-lock.json"]
+QA_GLOB = ["qa/*.py", "qa/*contact*.png"]
+
+
+def add(z, path, arc):
+    comp = zipfile.ZIP_STORED if path.lower().endswith(".png") else zipfile.ZIP_DEFLATED
+    z.write(path, arc, compress_type=comp)
+
+
+def main():
+    files = []
+    for f in TOP:
+        files.append((os.path.join(ROOT, f), f))
+    for f in BUILD:
+        files.append((os.path.join(ROOT, "v6build", f), "v6build/" + f))
+    for pat in QA_GLOB:
+        for p in sorted(glob.glob(os.path.join(ROOT, pat))):
+            files.append((p, "qa/" + os.path.basename(p)))
+    # кадры этапов 30 и 31
+    for name in ["v6_s32_day.png", "v6_s32_dusk.png", "v6_s32_night.png",
+                 "v6_s32_gameplay.png", "v6_s32_mid_fixed.png"]:
+        p = os.path.join(ROOT, "qa", name)
+        if os.path.exists(p):
+            files.append((p, "qa/" + name))
+    for p in sorted(glob.glob(os.path.join(ROOT, "qa", "v6_s30_*.png"))):
+        files.append((p, "qa/" + os.path.basename(p)))
+
+    missing = [arc for path, arc in files if not os.path.exists(path)]
+    if missing:
+        raise SystemExit("нет файлов: " + ", ".join(missing))
+
+    with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for path, arc in files:
+            add(z, path, arc)
+
+    size = os.path.getsize(OUT)
+    print(f"готово: {OUT}")
+    print(f"файлов: {len(files)} | {size/1048576:.1f} МБ")
+    html = os.path.join(ROOT, "evolution_sim_v6.html")
+    print("md5 v6:", hashlib.md5(open(html, "rb").read()).hexdigest(),
+          "|", round(os.path.getsize(html) / 1024), "КБ")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+# Генератор evolution_sim_v6.html (3D-подача мира поверх v5).
+# v6 = v5 (2D, md5 фиксирован) + «gg»-правки + вшитый three.js + движок V6.
+# Запуск:  python3 v6build/build_v6.py   (из корня /home/user)
+# Результат всегда собирается с нуля из v5 — правки в готовый v6 вносить нельзя.
+import io, sys, hashlib, os
+
+SRC    = "/home/user/evolution_sim_v5.html"
+V5_MD5 = "679f536ea226a9186fba15ef9f358299"
+OUT    = "/home/user/evolution_sim_v6.html"
+THREE  = "/home/user/v6build/three.min.js"
+ENGINE = "/home/user/v6build/engine.js"
+PAINTED = "/home/user/v6build/painted_manifest.js"
+PAINTED_PEOPLE = "/home/user/v6build/people_manifest.js"
+PAINTED_ANIMALS = "/home/user/v6build/animals_manifest.js"
+SPLASH_URI = "/home/user/v6build/splash_uri.txt"  # собрать: python3 qa/make_splash.py
+
+s = io.open(SRC, encoding="utf-8").read()
+got = hashlib.md5(s.encode("utf-8")).hexdigest()
+if got != V5_MD5:
+    print(f"ОШИБКА: v5 md5 {got} != {V5_MD5}; сначала проверьте evolution_sim_v5.html")
+    sys.exit(1)
+
+n = 0
+def sub(tag, old, new, count=1):
+    global s, n
+    got_n = s.count(old)
+    assert got_n == count, f"[{tag}] найдено {got_n}, ожидалось {count}"
+    s = s.replace(old, new, count); n += 1
+
+# ---------- «gg»-правки: функции отрисовки людей/зверей принимают необязательный 2D-контекст ----------
+sub("gg1", "function drawPersonFB(p, sx, sy, H, o) {\n        const g = ctx,",
+             "function drawPersonFB(p, sx, sy, H, o, gg) {\n        const g = gg || ctx,")
+sub("gg2", "function drawAnimalFB(w, sx, sy, u) {\n        const g = ctx, A",
+             "function drawAnimalFB(w, sx, sy, u, gg) {\n        const g = gg || ctx, A")
+sub("gg3", "function drawPerson(p, sx, sy, H, o) {\n        if (o.s.dir && o.s.dir !== 'side') return drawPersonFB(p, sx, sy, H, o);\n        const g = ctx,",
+             "function drawPerson(p, sx, sy, H, o, gg) {\n        if (o.s.dir && o.s.dir !== 'side') return drawPersonFB(p, sx, sy, H, o, gg);\n        const g = gg || ctx,")
+sub("gg4", "function drawAnimal(w, sx, sy, u) {\n        const g = ctx;",
+             "function drawAnimal(w, sx, sy, u, gg) {\n        const g = gg || ctx;")
+sub("gg5", "return drawAnimalFB(w, sx, sy, u);", "return drawAnimalFB(w, sx, sy, u, gg);")
+# походкой зверей управляет animalGait (render-side, от пройденного пути) — симуляционный инкремент фазы убираем
+sub("animal-ph", "                a.ph += 0.22 * dtFrames * (a.kind === 'bird' ? 1.6 : 1) * (a.state === 'flee' ? 1.8 : 1);\n", "")
+
+# ---------- 1) three.js — встроенный скрипт перед основным ----------
+three = io.open(THREE, encoding="utf-8").read()
+i = s.find("<script>\n    // Снимок исходного кода страницы")
+assert i > 0, "якорь three.js не найден"
+s = s[:i] + "<script>\n/*! three.js r161 (встроен, MIT) */\n" + three + "\n</script>\n    " + s[i:]
+n += 1
+
+# ---------- 2) CSS для 3D-слоя ----------
+if not os.path.exists(SPLASH_URI):
+    print("ОШИБКА: нет v6build/splash_uri.txt — соберите: python3 qa/make_splash.py")
+    sys.exit(1)
+splash_uri = io.open(SPLASH_URI, encoding="utf-8").read().strip()
+NOISE = '''url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 1 0 0 0 0 0.96 0 0 0 0 0.88 0 0 0 0.06 0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E")'''
+css = """    <style id="v6style">
+        #threeCanvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; z-index: 1; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+        #threeCanvas.dragging { cursor: grabbing; }
+        #vignette3d { position: fixed; inset: 0; pointer-events: none; z-index: 2; opacity: 0; transition: opacity .45s;
+            background: radial-gradient(118% 88% at 50% 42%, rgba(0,0,0,0) 52%, rgba(4,10,20,.34) 82%, rgba(2,6,16,.52) 100%); }
+        body.mode3d #vignette3d { opacity: 1; }
+        body.mode3d #worldCanvas { visibility: hidden; }
+        #flash3d { position: fixed; inset: 0; pointer-events: none; z-index: 3; background: #eef3ff; opacity: 0; }
+        body.mode3d .hud-panel, body.mode3d #rightPanel, body.mode3d #leftPanel { box-shadow: 0 18px 55px rgba(2,6,18,.6), 0 0 0 1px rgba(255,255,255,.04) inset; }
+        #mode3dBar button { min-width: 34px; }
+        #btnMode3D.active { background: linear-gradient(180deg, rgba(56,189,248,.35), rgba(2,132,199,.35)); border-color: rgba(125,211,252,.7); color: #e0f2fe; }
+
+        /* ============ Этап 28 · рисованный «картографический» хром + заставка ============ */
+        :root { --brass:#e8c574; --brass-hi:#f5e3b0; --sea-2:#101f26; --parch:#f3e9d2; --parch-dim:#cbb98a; }
+        #topHeader {
+            background-color: var(--sea-2) !important;
+            background-image:
+                radial-gradient(130% 175% at 8% -42%, rgba(245,227,176,.22), rgba(245,227,176,0) 55%),
+                radial-gradient(130% 175% at 94% -42%, rgba(110,231,216,.17), rgba(110,231,216,0) 55%),
+                linear-gradient(174deg, rgba(26,46,51,.96) 0%, rgba(16,31,38,.97) 52%, rgba(10,20,27,.98) 100%),
+                __NOISE__;
+            border: 1px solid rgba(232,197,116,.44) !important;
+            border-radius: 18px !important;
+            box-shadow: inset 0 1px 0 rgba(245,227,176,.42), inset 0 -2px 8px rgba(0,0,0,.5), 0 18px 46px rgba(0,0,0,.56) !important;
+        }
+        #topHeader .hdr-brandbox { border-color: rgba(232,197,116,.3) !important; }
+        #topHeader .hdr-brand-title { color: var(--brass-hi) !important; text-shadow: 0 1px 1px rgba(0,0,0,.65), 0 0 16px rgba(232,197,116,.35); }
+        #topHeader #hudDateEpoch { color: var(--parch-dim) !important; }
+        .hdr-extra span[class*="bg-slate-900"] { background: rgba(24,20,12,.58) !important; border-color: rgba(232,197,116,.3) !important; }
+        .glass-btn {
+            background-color: rgba(38,33,22,.66) !important;
+            background-image: linear-gradient(180deg, rgba(245,227,176,.15), rgba(245,227,176,.035) 46%, rgba(0,0,0,.18)) !important;
+            border-color: rgba(232,197,116,.34) !important;
+            color: var(--parch) !important;
+            box-shadow: inset 0 1px 0 rgba(245,227,176,.3), 0 2px 9px rgba(0,0,0,.38) !important;
+        }
+        .glass-btn:hover { background-color: rgba(56,49,31,.78) !important; border-color: rgba(245,227,176,.62) !important; box-shadow: inset 0 1px 0 rgba(245,227,176,.4), 0 0 15px rgba(232,197,116,.3), 0 3px 11px rgba(0,0,0,.42) !important; }
+        .glass-btn.active { background-image: linear-gradient(135deg, rgba(16,185,129,.38), rgba(232,197,116,.4)) !important; border-color: rgba(245,227,176,.74) !important; box-shadow: inset 0 1px 0 rgba(255,255,255,.35), 0 0 16px rgba(232,197,116,.3) !important; }
+        .drawer {
+            background-color: var(--sea-2) !important;
+            background-image:
+                radial-gradient(150% 120% at 50% -16%, rgba(245,227,176,.15), rgba(245,227,176,0) 55%),
+                linear-gradient(178deg, rgba(24,44,49,.95), rgba(14,26,32,.96) 58%, rgba(9,17,23,.97)),
+                __NOISE__;
+            border: 1px solid rgba(232,197,116,.42) !important;
+            box-shadow: inset 0 1px 0 rgba(245,227,176,.32), 0 22px 58px rgba(0,0,0,.62) !important;
+        }
+        .drawer-left::after { content:""; position:absolute; left:0; top:9%; bottom:9%; width:3px; border-radius:2px; background:linear-gradient(180deg, transparent, var(--brass) 30%, var(--brass-hi) 50%, var(--brass) 70%, transparent); opacity:.75; pointer-events:none; }
+        .drawer-right::after { content:""; position:absolute; right:0; top:9%; bottom:9%; width:3px; border-radius:2px; background:linear-gradient(180deg, transparent, var(--brass) 30%, var(--brass-hi) 50%, var(--brass) 70%, transparent); opacity:.75; pointer-events:none; }
+        .drawer .font-bold { color: var(--parch) !important; text-shadow: 0 1px 1px rgba(0,0,0,.7), 0 0 14px rgba(232,197,116,.28); }
+        .drawer [class*="border-white"] { border-color: rgba(232,197,116,.3) !important; }
+        .drawer [class*="bg-slate-900"] { background-color: rgba(26,22,13,.5) !important; border: 1px solid rgba(232,197,116,.18) !important; }
+        #mobileBar { background: linear-gradient(180deg, rgba(24,44,49,.96), rgba(10,20,27,.98)) !important; border-top: 1px solid rgba(232,197,116,.4); box-shadow: 0 -8px 30px rgba(0,0,0,.5); border-radius: 14px; }
+        #miniMap { border: 2px solid rgba(232,197,116,.6) !important; box-shadow: 0 0 0 3px rgba(18,14,6,.85), 0 12px 32px rgba(0,0,0,.6), 0 0 24px rgba(232,197,116,.28) !important; }
+        #miniClock { color: var(--parch) !important; border-color: rgba(232,197,116,.4) !important; background: rgba(14,20,18,.72) !important; }
+        /* ---------- заставка: AI-ключ-арт + медленный наезд камеры ---------- */
+        #startScreen { background: #0a141d; }
+        #splashCanvas { display: none !important; }
+        #splashArt { position: absolute; inset: -7%; z-index: 0; background-image: url("__SPLASH__"); background-size: cover; background-position: center 58%; animation: ssKen 44s ease-in-out infinite alternate; will-change: transform; }
+        @keyframes ssKen { from { transform: scale(1.04) translate(0.8%, 0.6%) } to { transform: scale(1.17) translate(-2.4%, -2.8%) } }
+        /* ---------- prefers-reduced-motion: гасим Ken Burns и прочие «дыхания» ---------- */
+        @media (prefers-reduced-motion: reduce) {
+            #splashArt { animation: none !important; transform: scale(1.06) translate(0, 0) !important; will-change: auto !important; }
+            #vignette3d { transition: none !important; }
+            #flash3d { transition: none !important; }
+            * { scroll-behavior: auto !important; }
+        }
+        .ss-vignette { z-index: 1; background:
+            linear-gradient(180deg, rgba(6,12,20,.5) 0%, rgba(6,12,20,0) 22%, rgba(6,12,20,0) 52%, rgba(6,12,20,.68) 100%),
+            radial-gradient(120% 92% at 50% 42%, rgba(0,0,0,0) 44%, rgba(2,6,14,.58) 100%) !important; }
+        .ss-pane { z-index: 2; }
+        .ss-kicker { color: var(--brass-hi) !important; opacity: .95 !important; text-shadow: 0 1px 10px rgba(0,0,0,.65); }
+        .ss-sub { color: #efe8d4 !important; text-shadow: 0 2px 16px rgba(0,0,0,.8) !important; }
+        .ss-btn { background: rgba(16,26,24,.6) !important; border: 1px solid rgba(232,197,116,.45) !important; color: #f7eed3 !important; backdrop-filter: blur(12px) !important; -webkit-backdrop-filter: blur(12px) !important; box-shadow: inset 0 1px 0 rgba(245,227,176,.32), 0 8px 22px rgba(0,0,0,.42) !important; }
+        .ss-btn:hover:not(:disabled) { border-color: rgba(245,227,176,.8) !important; box-shadow: inset 0 1px 0 rgba(245,227,176,.45), 0 0 20px rgba(232,197,116,.35), 0 10px 26px rgba(0,0,0,.45) !important; }
+        .ss-btn.primary { background: linear-gradient(155deg, #f7dd9a 0%, #e3b25c 38%, #c98a3a 78%, #a96628 100%) !important; color: #2e1c06 !important; border-color: #fbeec3 !important; box-shadow: 0 12px 36px rgba(227,178,92,.5), inset 0 1px 0 rgba(255,255,255,.75) !important; }
+        .ss-btn.primary:hover:not(:disabled) { filter: brightness(1.07); box-shadow: 0 14px 44px rgba(247,221,154,.55), inset 0 1px 0 rgba(255,255,255,.8) !important; }
+        .ss-timeline span { background: rgba(9,15,13,.66) !important; border-color: rgba(232,197,116,.38) !important; color: #eee5c8 !important; }
+        .ss-timeline span.on { background: linear-gradient(160deg, #f7e3ac, #d9a94e) !important; color: #2e1c06 !important; border-color: #fff6da !important; box-shadow: 0 0 20px rgba(247,227,172,.6) !important; }
+        .ss-card { background: linear-gradient(173deg, rgba(24,39,42,.94), rgba(12,22,27,.96)) !important; border: 1px solid rgba(232,197,116,.44) !important; box-shadow: 0 34px 90px rgba(0,0,0,.6), inset 0 1px 0 rgba(245,227,176,.3) !important; }
+        .ss-label { color: var(--brass) !important; }
+        .ss-label b { color: #fdf3cf !important; }
+        .ss-chip.sel { background: rgba(217,155,63,.3) !important; border-color: var(--brass) !important; color: #fdf6dd !important; box-shadow: 0 0 0 1px rgba(232,197,116,.4) inset, 0 0 14px rgba(232,197,116,.25) !important; }
+        .ss-era.sel { border-color: var(--brass) !important; box-shadow: 0 0 0 1px rgba(232,197,116,.45) inset, 0 10px 30px rgba(217,155,63,.3) !important; }
+        .ss-preset { background: rgba(84,58,18,.4) !important; border-color: rgba(232,197,116,.4) !important; color: #f2e3b6 !important; }
+    </style>
+</head>"""
+css = css.replace("__NOISE__", NOISE).replace("__SPLASH__", splash_uri)
+sub("css", "</head>", css)
+
+# ---------- 3) виньетка после worldCanvas ----------
+sub("vignette", '<canvas id="worldCanvas"></canvas>', '<canvas id="worldCanvas"></canvas>\n    <div id="vignette3d"></div>\n    <div id="flash3d"></div>')
+sub("splashArt", '<canvas id="splashCanvas"></canvas>', '<canvas id="splashCanvas"></canvas>\n        <div id="splashArt"></div>')
+
+# ---------- 4) кнопки 3D в шапке (видимы и на мобильном) ----------
+bar = """            <button id="btnNewWorld" type="button" class="hdr-extra glass-btn px-2.5 py-1 text-xs">🌱 Новый мир</button>
+            <div id="mode3dBar" class="flex items-center gap-1 ml-1">
+                <button id="btnMode3D" type="button" class="glass-btn px-2.5 py-1 text-xs font-semibold" title="Переключение 3D/2D">3D ✓</button>
+                <button id="btnRotL" type="button" class="glass-btn px-2 py-1 text-xs" title="Повернуть камеру влево (Q)">⟲</button>
+                <button id="btnRotR" type="button" class="glass-btn px-2 py-1 text-xs" title="Повернуть камеру вправо (E)">⟳</button>
+                <button id="btnTiltU" type="button" class="glass-btn px-2 py-1 text-xs" title="Камера выше (R)">▴</button>
+                <button id="btnTiltD" type="button" class="glass-btn px-2 py-1 text-xs" title="Камера ниже (F)">▾</button>
+            </div>"""
+sub("mode3dBar", '            <button id="btnNewWorld" type="button" class="hdr-extra glass-btn px-2.5 py-1 text-xs">🌱 Новый мир</button>', bar)
+
+# ---------- 5) движок перед стартом цикла (+ манифест рисованных спрайтов) ----------
+if not os.path.exists(PAINTED):
+    print("ОШИБКА: нет v6build/painted_manifest.js — сначала выполните: python3 qa/paint_sprites.py")
+    sys.exit(1)
+engine = io.open(ENGINE, encoding="utf-8").read()
+manifest = io.open(PAINTED, encoding="utf-8").read()
+if not os.path.exists(PAINTED_PEOPLE):
+    print("ОШИБКА: нет v6build/people_manifest.js — сначала выполните: python3 qa/paint_people.py")
+    sys.exit(1)
+people_manifest = io.open(PAINTED_PEOPLE, encoding="utf-8").read()
+if not os.path.exists(PAINTED_ANIMALS):
+    print("ОШИБКА: нет v6build/animals_manifest.js — сначала выполните: python3 qa/paint_animals.py")
+    sys.exit(1)
+animals_manifest = io.open(PAINTED_ANIMALS, encoding="utf-8").read()
+sub("painted", "\n    requestAnimationFrame(mainLoop);\n    </script>",
+    "\n    // --- рисованные спрайты деревьев/скал (data-URI) ---\n    " + manifest + "\n    // --- рисованные жители (data-URI) ---\n    " + people_manifest + "\n    // --- рисованные звери (data-URI) ---\n    " + animals_manifest + "\n" + engine + "    requestAnimationFrame(mainLoop);\n    </script>")
+
+# ---------- 6) renderWorld: 3D-путь ----------
+sub("renderWorld",
+    "    function renderWorld() {\n        const g = ctx;",
+    "    function renderWorld() {\n        if (window.__V6 && window.__V6.enabled) { try { window.__V6.frame(); } catch (rerr) { console.error('3D кадр:', rerr); } return; }\n        const g = ctx;")
+
+# ---------- 7) пересборка мира при готовности ----------
+sub("ready-hook", "gfx.ready = true;", "gfx.ready = true; if (window.__V6 && window.__V6.rebuild) window.__V6.rebuild();")
+
+io.open(OUT, "w", encoding="utf-8").write(s)
+print("правок:", n, "| размер:", round(len(s) / 1024), "КБ | md5:", hashlib.md5(s.encode("utf-8")).hexdigest())
