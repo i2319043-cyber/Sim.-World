@@ -5,3 +5,7 @@ google_drive/
 art_src/
 # Чистовые скриншоты QA — перегенерируются скриптами qa/*.py
 qa/*.png
+# Android: проект и артефакты сборки генерируются (см. android/make_android_project.py)
+android/app/build/
+android/.gradle/
+*.apk

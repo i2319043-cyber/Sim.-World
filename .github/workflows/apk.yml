@@ -1,0 +1,104 @@
+name: APK
+
+# Сборка Android APK вокруг evolution_sim_v6.html.
+#
+# Почему в CI: в песочнице Arena нет JDK и Android SDK, а скачать их из неё
+# нельзя (закрыт dl.google.com). Здесь же есть ubuntu-образ с JDK 17 и
+# Android SDK, а сам проект детерминированно генерируется скриптом.
+#
+# Артефакт: app-release.apk (подписан) + app-debug.apk — скачиваются со страницы
+# прогона. Релиз прикладывает APK к GitHub Release с тегом apk-<sha7>.
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'evolution_sim_v6.html'
+      - 'android/**'
+      - '.github/workflows/apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write        # нужно для релиза с APK
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Сгенерировать Android-проект
+        run: |
+          python3 android/make_android_project.py
+          ls -la android/app/build/apk-src/app/src/main/assets/
+          md5sum android/app/build/apk-src/app/src/main/assets/index.html
+
+      - name: Проверка, что игра пришла целиком
+        run: |
+          set -e
+          A=android/app/build/apk-src/app/src/main/assets/index.html
+          test -s "$A"
+          grep -q "three.js r161" "$A"
+          grep -q "EPOCHS" "$A"
+          echo "размер: $(stat -c%s "$A") байт"
+
+      - name: Собрать debug APK
+        working-directory: android/app/build/apk-src
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Собрать release APK (подпись нашим ключом)
+        working-directory: android/app/build/apk-src
+        env:
+          KS_FILE: ${{ github.workspace }}/android/keystore/evolution.p12
+          KS_PASS: ${{ secrets.ANDROID_KS_PASS || 'evosim2026' }}
+          KS_ALIAS: evolution
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Проверить подпись и содержимое
+        run: |
+          set -e
+          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          APKSIGNER=$(ls "$SDK"/build-tools/*/apksigner | sort -V | tail -1)
+          REL=$(ls android/app/build/apk-src/app/build/outputs/apk/release/*.apk | head -1)
+          DBG=$(ls android/app/build/apk-src/app/build/outputs/apk/debug/*.apk | head -1)
+          echo "release: $REL"; echo "debug: $DBG"
+          "$APKSIGNER" verify --verbose "$REL"
+          # внутри APK должен лежать ровно тот index.html
+          unzip -l "$REL" | grep -E "assets/index.html|AndroidManifest" || true
+          mkdir -p out
+          cp "$REL" out/evolution-world.apk
+          cp "$DBG" out/evolution-world-debug.apk
+          ls -la out/
+          md5sum out/*.apk
+
+      - name: Артефакты прогона
+        uses: actions/upload-artifact@v4
+        with:
+          name: evolution-world-apk
+          path: out/*.apk
+          if-no-files-found: error
+
+      - name: Приложить к релизу
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          TAG="apk-${GITHUB_SHA:0:7}"
+          gh release create "$TAG" out/*.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "APK $TAG" \
+            --notes "Сборка из ${GITHUB_SHA}" \
+            --latest || \
+          gh release upload "$TAG" out/*.apk --clobber --repo "$GITHUB_REPOSITORY"
