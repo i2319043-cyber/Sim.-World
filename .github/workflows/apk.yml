@@ -68,7 +68,15 @@ jobs:
 
       - name: Собрать debug APK
         working-directory: android/app/build/apk-src
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: |
+          set -o pipefail
+          gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/gradle.log
+          rc=$?
+          if [ $rc -ne 0 ]; then
+            echo "=== ОШИБКА GRADLE: ключевые строки ==="
+            grep -nE "What went wrong|Caused by|error:|Could not|FAILURE|> Task .* FAILED|Unsupported|requires" /tmp/gradle.log | head -60
+            exit $rc
+          fi
 
       - name: Собрать release APK (подпись нашим ключом)
         working-directory: android/app/build/apk-src
