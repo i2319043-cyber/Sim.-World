@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Сборка сдаточного архива evolution_v6_lite_32.zip (в корне репозитория).
+"""Сборка сдаточного архива evolution_v6_lite_33.zip (в корне репозитория).
 
 Состав = как в HANDOFF: игра + v5 + v6build/ + qa/ (скрипты и кадры) + доки.
 В архив НЕ попадает art_src/ (~57 МБ) — он лежит отдельным art_src.zip на Диске.
@@ -13,6 +13,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "evolution_v6_lite_33.zip")
 
 TOP = ["evolution_sim_v6.html", "evolution_sim_v5.html", "REPORT_v6_3d.md", "HANDOFF.md"]
+DIST = ["evolution-world.apk"]   # готовый Android-пакет (dist/), md5 6d72f8cb…
 BUILD = ["engine.js", "build_v6.py", "make_release.py", "painted_manifest.js", "people_manifest.js",
          "animals_manifest.js", "splash_uri.txt", "three.min.js", "package.json", "package-lock.json"]
 QA_GLOB = ["qa/*.py", "qa/*contact*.png", "qa/v6_epoch_summary.txt"]
@@ -37,6 +38,13 @@ def main():
         files.append((p, "qa/" + os.path.basename(p)))
     for p in sorted(glob.glob(os.path.join(ROOT, "qa", "v6_s30_*.png"))):
         files.append((p, "qa/" + os.path.basename(p)))
+    # Android: скрипт сборки, ключ подписи и готовый APK
+    for p in sorted(glob.glob(os.path.join(ROOT, "android", "*.py"))) + \
+             sorted(glob.glob(os.path.join(ROOT, "android", "*.sh"))) + \
+             sorted(glob.glob(os.path.join(ROOT, "android", "keystore", "*.p12"))):
+        files.append((p, "android/" + os.path.relpath(p, os.path.join(ROOT, "android"))))
+    for f in DIST:
+        files.append((os.path.join(ROOT, "dist", f), "dist/" + f))
 
     missing = [arc for path, arc in files if not os.path.exists(path)]
     if missing:

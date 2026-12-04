@@ -77,8 +77,33 @@
 Причина: `buildHouses()` рисует дома по `stageLevel`, а `rebuild()` вызывался **только при смене сезона**. Первая сборка шла внутри `buildWorldGfx()` до `syncSettlementProgression()` — стадия 1, зданий 0. Перехват подтвердил: `{year: 90, stage: 1, nbuild: 0}`.
 Правка: в кадре отслеживается ещё и стадия (`V.stageLevel`), при расхождении — `rebuild()`; `V.treeSeason` выставляется заранее, чтобы атлас не пересобирался каждый кадр. Наружу отдаются `__V6.builtStage` / `__V6.builtBuildings` — что реально собрано.
 Проверено: smoke **21/0** (3 новые проверки), откат без правки — **18/3, exit 1**; full 32/0, horizon 8/0, reduced_motion 9/0.
-Выпуск: `evolution_v6_lite_33.zip` — 66 файлов, 20.1 МБ, md5 `2b62109ab2c411634fc17370359c75f2`; Диск id `1spt6o4Qxk_PF5ToQdvkJpQTWdVTXQ8AT` (скачан и сверен побайтово: внутри zip v6 `2dcc4fc8…`, v5 `679f536e…`, 10 кадров эпох).
+Выпуск: `evolution_v6_lite_33.zip` — **70 файлов, 21.7 МБ, md5 `054430b49fdc96f22b466cfa7a1fb414`** (внутри: v6 `2dcc4fc8…`, v5 `679f536e…`, 10 кадров эпох, `dist/evolution-world.apk`).
 ВНИМАНИЕ: `update_file_content` на Диске **обнуляет файл** (size 0) — для замены архива использовать `upload_file` новым файлом + `delete_file` старого, не `update_file_content`.
+
+## Android APK (собран)
+Готовый пакет: **`dist/evolution-world.apk`**, 1 639 272 Б, md5 `6d72f8cb28707a3aa53842539caceea2`.
+Пакет `fi.simworld.evolution`, versionCode 34 / versionName 1.0.0, minSdk 23, target/compileSdk 34,
+ориентация `fullSensor` (10), разрешений нет (даже INTERNET — игра офлайн), подпись v1+v2 нашим ключом.
+Внутри APK `assets/index.html` = 3 080 006 Б, md5 `2dcc4fc876f544c4ac3d5ff68a2ffad8` — ровно та же игра.
+Релиз на GitHub: тег **`apk-6efbc59`** (`evolution-world.apk`), прогон Actions 47338160209.
+
+**Как устроено.** Песочница Arena не может собрать APK: нет JDK/Android SDK, а `dl.google.com` закрыт;
+логи CI из неё тоже не скачиваются. Поэтому сборка идёт в GitHub Actions прямыми инструментами SDK
+(`aapt2 compile/link → javac → d8 → zipalign → apksigner`), без Gradle и Maven — приложение это одно
+`android.app.Activity` без зависимостей.
+* `android/make_android_project.py` — детерминированно генерирует проект (assets, MainActivity, манифест, иконки PNG своим энкодером);
+* `android/build_apk.sh` — вся сборка и проверки (подпись, zipalign, `cmp` index.html внутри APK);
+* `.github/workflows/apk.yml` — JDK 17 + `sdkmanager` (platforms;android-34, build-tools;34.0.0), релиз, артефакт;
+  вход `commit_apk=true` (`gh workflow run apk.yml -f commit_apk=true`) кладёт APK в `dist/` репозитория.
+* Ключ: `android/keystore/evolution.p12` (PKCS12, alias `evolution`, пароль `evosim2026`, сертификат до 2054).
+  **Пароль локальный, не секрет**: файл и так в репозитории. Для публикации в Google Play нужен новый ключ
+  и `ANDROID_KS_PASS` в секретах.
+* Проверено машинно: `testzip` OK, `assets/index.html` совпадает побайтово, `resources.arsc` без сжатия и
+  выровнен, dex валиден (`dex\n`, MainActivity), подпись v1+v2. **Не проверено:** запуск на реальном
+  Android-устройстве/эмуляторе — в песочнице их нет.
+* `WebViewStrategy`: игра грузится как `file:///android_asset/index.html`; внешние переходы блокируются
+  (в игре остаётся `<script src="https://cdn.tailwindcss.com">`, но без сети он не грузится, а `style#twFallback`
+  внутри файла даёт нужные классы — проверено ещё на этапе 31).
 
 ## Следующие шаги (по убыванию ценности)
 1. **FPS на реальном GPU** (SwiftShader не показатель) — единственный пункт, который машинно здесь не закрывается.
