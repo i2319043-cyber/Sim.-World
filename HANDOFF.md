@@ -101,7 +101,7 @@
 * Проверено машинно: `testzip` OK, `assets/index.html` совпадает побайтово, `resources.arsc` без сжатия и
   выровнен, dex валиден (`dex\n`, MainActivity), подпись v1+v2. **Не проверено:** запуск на реальном
   Android-устройстве/эмуляторе — в песочнице их нет.
-* `WebViewStrategy`: игра грузится как `file:///android_asset/index.html`; внешние переходы блокируются
+* Как грузится игра: грузится как `file:///android_asset/index.html`; внешние переходы блокируются
   (в игре остаётся `<script src="https://cdn.tailwindcss.com">`, но без сети он не грузится, а `style#twFallback`
   внутри файла даёт нужные классы — проверено ещё на этапе 31).
 
