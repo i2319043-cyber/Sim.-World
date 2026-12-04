@@ -4,14 +4,14 @@ name: APK
 #
 # Почему так: в песочнице Arena нет JDK/Android SDK, а логи CI оттуда не
 # скачиваются, поэтому отлаживать Gradle+AGP «по шагам» вслепую дорого. Здесь
-# APK собирается прямыми инструментами Android SDK:
+# APK собирается прямыми инструментами Android SDK (см. android/build_apk.sh):
 #     aapt2 compile/link → javac → d8 → zipalign → apksigner
 # Сеть нужна только чтобы скачать сам SDK (это делает sdkmanager).
 #
 # Приложение — одно Activity без зависимостей, поэтому Maven-репозитории
-# не требуются. Игра целиком лежит в assets/index.html (офлайн).
+# не требуются. Игра целиком в assets/index.html (офлайн, без интернета).
 #
-# Артефакт: evolution-world.apk (подписан) — на странице прогона и в Release.
+# Артефакт: evolution-world.apk (подписан) + GitHub Release apk-<sha7>.
 
 on:
   push:
@@ -24,9 +24,6 @@ on:
 
 permissions:
   contents: write
-
-env:
-  PKG: fi.simworld.evolution
 
 jobs:
   apk:
@@ -50,83 +47,11 @@ jobs:
           echo "sdkmanager: $SM"
           yes | "$SM" --licenses > /dev/null 2>&1 || true
           "$SM" "platforms;android-34" "build-tools;34.0.0" > /dev/null
-          BT="$SDK/build-tools/34.0.0"
-          echo "BT=$BT" >> "$GITHUB_ENV"
-          ls "$BT" | head -20
-          "$SDK"/build-tools/34.0.0/aapt2 version
+          "$SDK/build-tools/34.0.0/aapt2" version
+          ls "$SDK/platforms/android-34/android.jar"
 
-      - name: Сгенерировать проект
-        run: |
-          python3 android/make_android_project.py
-          SRC=android/app/build/apk-src/app/src/main
-          md5sum "$SRC/assets/index.html"
-          du -h "$SRC/assets/index.html"
-          grep -q "three.js r161" "$SRC/assets/index.html"
-          echo "размер: $(stat -c%s "$SRC/assets/index.html") байт"
-
-      - name: Собрать resources (aapt2 link) + R.java
-        run: |
-          set -e
-          SRC=android/app/build/apk-src/app/src/main
-          W=android/app/build/out
-          mkdir -p "$W/res" "$W/gen" "$W/classes" "$W/dex"
-          "$BT/aapt2" compile --dir "$SRC/res" -o "$W/res/resources.zip"
-          "$BT/aapt2" link \
-            -o "$W/base.apk" \
-            -I "$ANDROID_SDK_ROOT/platforms/android-34/android.jar" \
-            --manifest "$SRC/AndroidManifest.xml" \
-            --java "$W/gen" \
-            --min-sdk-version 23 --target-sdk-version 34 \
-            -A "$SRC/assets" \
-            "$W/res/resources.zip" \
-            --version-code 34 --version-name 1.0.0
-          echo "=== содержимое base.apk"; unzip -l "$W/base.apk" | head -20
-          find "$W/gen" -name "*.java"
-
-      - name: Компиляция Java и dex (javac + d8)
-        run: |
-          set -e
-          SRC=android/app/build/apk-src/app/src/main
-          W=android/app/build/out
-          javac -source 17 -target 17 -Xlint:-options \
-            -bootclasspath "$ANDROID_SDK_ROOT/platforms/android-34/android.jar" \
-            -classpath "$ANDROID_SDK_ROOT/platforms/android-34/android.jar" \
-            -d "$W/classes" \
-            $(find "$W/gen" "$SRC/java" -name "*.java")
-          find "$W/classes" -name "*.class"
-          "$BT/d8" --lib "$ANDROID_SDK_ROOT/platforms/android-34/android.jar" \
-            --min-api 23 --output "$W/dex" \
-            $(find "$W/classes" -name "*.class")
-
-      - name: Упаковать, выровнять и подписать
-        run: |
-          set -e
-          W=android/app/build/out
-          mkdir -p out
-          cp "$W/base.apk" "$W/unsigned.apk"
-          cp "$W/dex/classes.dex" "$W/classes.dex"
-          ( cd "$W" && zip -q -X unsigned.apk classes.dex )
-          unzip -l "$W/unsigned.apk" | grep classes.dex
-          "$BT/zipalign" -p -f 4 "$W/unsigned.apk" "$W/aligned.apk"
-          "$BT/apksigner" sign --ks android/keystore/evolution.p12 \
-            --ks-pass pass:evosim2026 --ks-key-alias evolution \
-            --key-pass pass:evosim2026 --out out/evolution-world.apk "$W/aligned.apk"
-          "$BT/apksigner" verify --verbose --print-certs out/evolution-world.apk
-          ls -la out/
-          md5sum out/evolution-world.apk
-
-      - name: Проверка содержимого APK
-        run: |
-          set -e
-          BT="$ANDROID_SDK_ROOT/build-tools/34.0.0"
-          APK=out/evolution-world.apk
-          unzip -l "$APK" | grep -E "assets/index.html|classes.dex|AndroidManifest.xml|ic_launcher"
-          "$BT/aapt2" dump badging "$APK" | head -12
-          # игра внутри APK должна быть ровно та же, что в репозитории
-          unzip -p "$APK" assets/index.html > /tmp/in_apk.html
-          md5sum /tmp/in_apk.html android/app/build/apk-src/app/src/main/assets/index.html
-          cmp /tmp/in_apk.html android/app/build/apk-src/app/src/main/assets/index.html
-          echo "index.html внутри APK совпадает с evolution_sim_v6.html"
+      - name: Собрать APK
+        run: bash android/build_apk.sh out
 
       - name: Артефакты прогона
         uses: actions/upload-artifact@v4
@@ -145,5 +70,5 @@ jobs:
           else
             gh release create "$TAG" out/evolution-world.apk \
               --repo "$GITHUB_REPOSITORY" --title "APK $TAG" \
-              --notes "Сборка из ${GITHUB_SHA} (v6 md5 2dcc4fc8…)" --latest
+              --notes "Сборка из ${GITHUB_SHA}; игра evolution_sim_v6.html (md5 2dcc4fc8…)" --latest
           fi
