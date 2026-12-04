@@ -21,6 +21,11 @@ on:
       - 'android/**'
       - '.github/workflows/apk.yml'
   workflow_dispatch:
+    inputs:
+      commit_apk:
+        description: 'Положить APK в dist/ репозитория (для выдачи файла без релиза)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -72,3 +77,15 @@ jobs:
               --repo "$GITHUB_REPOSITORY" --title "APK $TAG" \
               --notes "Сборка из ${GITHUB_SHA}; игра evolution_sim_v6.html (md5 2dcc4fc8…)" --latest
           fi
+
+      - name: Копия APK в репозиторий (dist/)
+        if: ${{ inputs.commit_apk }}
+        run: |
+          set -e
+          git config user.name  "apk-builder"
+          git config user.email "apk-builder@users.noreply.github.com"
+          mkdir -p dist
+          cp out/evolution-world.apk dist/evolution-world.apk
+          git add -f dist/evolution-world.apk
+          git commit -m "APK ${GITHUB_SHA:0:7}: evolution-world.apk (${GITHUB_RUN_ID}) [skip ci]"
+          git push origin "HEAD:${GITHUB_REF_NAME}"

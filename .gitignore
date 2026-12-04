@@ -9,3 +9,5 @@ qa/*.png
 android/app/build/
 android/.gradle/
 *.apk
+# исключение: копия собранного APK для выдачи (см. workflow apk.yml)
+!dist/evolution-world.apk
