@@ -178,7 +178,10 @@ public class MainActivity extends android.app.Activity {
 
     <uses-permission android:name="android.permission.VIBRATE" />
 
-    <!-- Игра полностью офлайн: интернет-разрешение НЕ запрашивается. -->
+    <!-- Игра полностью офлайн: интернет-разрешение НЕ запрашивается.
+         Ориентация fullSensor: игра сама подстраивает HUD и камеру под ширину
+         (в v6 есть ветки max-width:767px и window.innerWidth < 768), поэтому
+         поворот не блокируем. -->
     <application
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
@@ -192,7 +195,7 @@ public class MainActivity extends android.app.Activity {
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
             android:exported="true"
             android:launchMode="singleTask"
-            android:screenOrientation="sensorLandscape">
+            android:screenOrientation="fullSensor">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
