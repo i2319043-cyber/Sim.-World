@@ -284,7 +284,7 @@ FPS под SwiftShader: 3D ≈ 0.3–1.8 кадра/с, 2D ≈ 1.3 — **шум�
 
 ## Android APK
 
-Собрана обёртка вокруг той же сборки: `dist/evolution-world.apk` (1 639 272 Б, md5 `6d72f8cb28707a3aa53842539caceea2`),
+Собрана обёртка вокруг той же сборки: `dist/evolution-world.apk` (1 639 272 Б, md5 `780e0c22dc2c82abed825e7bf3b006a9`),
 пакет `fi.simworld.evolution`, versionCode 34, minSdk 23, targetSdk 34, без интернет-разрешения.
 
 * Устройство: одно `Activity` (`android.app.Activity`, без androidx) + `WebView` во весь экран,
@@ -292,11 +292,11 @@ FPS под SwiftShader: 3D ≈ 0.3–1.8 кадра/с, 2D ≈ 1.3 — **шум�
   Внешние навигации блокируются — игра полностью офлайн.
 * Сборка: GitHub Actions `APK` (`.github/workflows/apk.yml`) без Gradle/Maven — `aapt2 → javac → d8 → zipalign → apksigner`.
   В песочнице Arena APK собрать нельзя (нет JDK/SDK, `dl.google.com` закрыт), поэтому сборка вынесена в CI.
-* Проверки (машинные, из самого APK): `testzip` OK; `assets/index.html` = 3 080 006 Б, md5 `2dcc4fc8…`
+* Проверки (машинные, из самого APK): `testzip` OK; `assets/index.html` = 3 080 006 Б, md5 `58f97cc…`
   (совпадает с игрой побайтово, `cmp`); 5 иконок; `classes.dex` 4 104 Б с `MainActivity`; `resources.arsc` без
   сжатия и с выравниванием; `screenOrientation=10` (fullSensor); подпись v1 (META-INF) + v2 (APK Sig Block).
 * **Не проверено:** фактический запуск на устройстве/эмуляторе (в песочнице их нет) и FPS на реальном GPU.
-* Релиз `apk-6efbc59`; артефакт прогона `evolution-world-apk`.
+* Релиз `apk-5a7b68e`; артефакт прогона `evolution-world-apk`.
 
 ## Арт-итерация: лес на склонах (этап 33, продолжение)
 

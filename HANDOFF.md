@@ -81,11 +81,11 @@
 ВНИМАНИЕ: `update_file_content` на Диске **обнуляет файл** (size 0) — для замены архива использовать `upload_file` новым файлом + `delete_file` старого, не `update_file_content`.
 
 ## Android APK (собран)
-Готовый пакет: **`dist/evolution-world.apk`**, 1 639 272 Б, md5 `6d72f8cb28707a3aa53842539caceea2`.
+Готовый пакет: **`dist/evolution-world.apk`**, 1 639 272 Б, md5 `780e0c22dc2c82abed825e7bf3b006a9`.
 Пакет `fi.simworld.evolution`, versionCode 34 / versionName 1.0.0, minSdk 23, target/compileSdk 34,
 ориентация `fullSensor` (10), разрешений нет (даже INTERNET — игра офлайн), подпись v1+v2 нашим ключом.
 Внутри APK `assets/index.html` = 3 080 006 Б — ровно та же игра (сборка 58f97cc… пересобирается через CI).
-Релиз на GitHub: тег **`apk-6efbc59`** (`evolution-world.apk`), прогон Actions 47338160209.
+Релиз на GitHub: тег **`apk-5a7b68e`** (`evolution-world.apk`), прогон Actions 47829902639.
 
 **Как устроено.** Песочница Arena не может собрать APK: нет JDK/Android SDK, а `dl.google.com` закрыт;
 логи CI из неё тоже не скачиваются. Поэтому сборка идёт в GitHub Actions прямыми инструментами SDK
