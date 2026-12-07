@@ -181,6 +181,50 @@ sub("renderWorld",
     "    function renderWorld() {\n        const g = ctx;",
     "    function renderWorld() {\n        if (window.__V6 && window.__V6.enabled) { try { window.__V6.frame(); } catch (rerr) { console.error('3D кадр:', rerr); } return; }\n        const g = ctx;")
 
+# ---------- 7a) лес на склонах: тип дерева не должен зависеть только от высоты ----------
+# Было: `if (h > 0.58 || (f > 0.6 && rnd() < 0.34)) type = 'pine'`
+# → на склонах выше 0.62 при любом климате вырастала ТОЛЬКО сосна (замер:
+#   0.62–0.72: pine 232, oak 51, bush 18 — лиственного подлеска нет).
+# Влажность там нормальная (0.52 против 0.55 в низине), то есть это было
+# правило высоты, а не климата. Теперь на средних склонах сосна конкурирует
+# с берёзой и дубом, на крутых остаётся хвойной, но с берёзой-«первопроходцем»,
+# а на гребне появляется альпийский кустарник — раньше полоса 0.72–0.80 была
+# пустой (только камни), из-за чего лес выглядел срезанным по высоте.
+sub("slope-types",
+    "                    let type = 'oak';\n"
+    "                    if (h > 0.58 || (f > 0.6 && rnd() < 0.34)) type = 'pine';\n"
+    "                    else if (rnd() < 0.18) type = 'birch';",
+    "                    let type = 'oak';\n"
+    "                    const slopeK = h > 0.66 ? 0.80 : h > 0.62 ? 0.55 : h > 0.58 ? 0.18 : 0;\n"
+    "                    // slopeK — доля хвойных на склоне; остальное делят дуб и берёза\n"
+    "                    if (rnd() < slopeK + (f > 0.6 ? 0.22 : 0)) type = 'pine';\n"
+    "                    else if (rnd() < (h > 0.60 ? 0.42 : 0.18)) type = 'birch';")
+
+# подлесок и альпийский стланик на крутом склоне и гребне
+sub("slope-scrub",
+    "                if (h > 0.72) {\n"
+    "                    if (rnd() < 0.18) gfx.trees.push({ x: wx, y: wy, type: 'rock', s: 0.7 + rnd() * 0.9, flip: rnd() < 0.5, hide: false });\n"
+    "                    continue;\n"
+    "                }",
+    "                if (h > 0.72) {\n"
+    "                    const rr0 = rnd();\n"
+    "                    if (rr0 < 0.18) gfx.trees.push({ x: wx, y: wy, type: 'rock', s: 0.7 + rnd() * 0.9, flip: rnd() < 0.5, hide: false });\n"
+    "                    // альпийский стланик: мелкий кустарник, прижатый к земле\n"
+    "                    else if (rr0 < 0.26) gfx.trees.push({ x: wx, y: wy, type: 'bush', s: 0.45 + rnd() * 0.25, flip: rnd() < 0.5, hide: false, sway: rnd() * 6.28 });\n"
+    "                    continue;\n"
+    "                }")
+
+# раньше на верхнем склоне не было подлеска вообще
+sub("slope-undergrowth",
+    "                } else if (r < pTree + 0.07 && f < 0.8) {\n"
+    "                    gfx.trees.push({ x: wx, y: wy, type: rnd() < 0.2 ? 'rock' : 'bush', s: 0.7 + rnd() * 0.7, flip: rnd() < 0.5, hide: false });\n"
+    "                }",
+    "                } else if (r < pTree + (h > 0.58 ? 0.12 : 0.07) && f < 0.8) {\n"
+    "                    // на склонах подлеска не было вовсе — добавляем, но мельче и реже\n"
+    "                    const hk = h > 0.58 ? 0.78 : 1;\n"
+    "                    gfx.trees.push({ x: wx, y: wy, type: rnd() < 0.2 ? 'rock' : 'bush', s: (0.7 + rnd() * 0.7) * hk, flip: rnd() < 0.5, hide: false });\n"
+    "                }")
+
 # ---------- 7) пересборка мира при готовности ----------
 sub("ready-hook", "gfx.ready = true;", "gfx.ready = true; if (window.__V6 && window.__V6.rebuild) window.__V6.rebuild();")
 

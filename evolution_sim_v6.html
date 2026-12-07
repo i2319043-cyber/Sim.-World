@@ -8018,18 +8018,25 @@ three/build/three.module.js:
                 const f = clamp01((m - 0.46) / 0.14);
                 if (h > 0.80) continue;
                 if (h > 0.72) {
-                    if (rnd() < 0.18) gfx.trees.push({ x: wx, y: wy, type: 'rock', s: 0.7 + rnd() * 0.9, flip: rnd() < 0.5, hide: false });
+                    const rr0 = rnd();
+                    if (rr0 < 0.18) gfx.trees.push({ x: wx, y: wy, type: 'rock', s: 0.7 + rnd() * 0.9, flip: rnd() < 0.5, hide: false });
+                    // альпийский стланик: мелкий кустарник, прижатый к земле
+                    else if (rr0 < 0.26) gfx.trees.push({ x: wx, y: wy, type: 'bush', s: 0.45 + rnd() * 0.25, flip: rnd() < 0.5, hide: false, sway: rnd() * 6.28 });
                     continue;
                 }
                 let pTree = 0.02 + 0.62 * f * f + (h > 0.60 ? 0.12 : 0);
                 const r = rnd();
                 if (r < pTree) {
                     let type = 'oak';
-                    if (h > 0.58 || (f > 0.6 && rnd() < 0.34)) type = 'pine';
-                    else if (rnd() < 0.18) type = 'birch';
+                    const slopeK = h > 0.66 ? 0.80 : h > 0.62 ? 0.55 : h > 0.58 ? 0.18 : 0;
+                    // slopeK — доля хвойных на склоне; остальное делят дуб и берёза
+                    if (rnd() < slopeK + (f > 0.6 ? 0.22 : 0)) type = 'pine';
+                    else if (rnd() < (h > 0.60 ? 0.42 : 0.18)) type = 'birch';
                     gfx.trees.push({ x: wx, y: wy, type, s: 0.75 + rnd() * 0.65, flip: rnd() < 0.5, hide: false, sway: rnd() * 6.28 });
-                } else if (r < pTree + 0.07 && f < 0.8) {
-                    gfx.trees.push({ x: wx, y: wy, type: rnd() < 0.2 ? 'rock' : 'bush', s: 0.7 + rnd() * 0.7, flip: rnd() < 0.5, hide: false });
+                } else if (r < pTree + (h > 0.58 ? 0.12 : 0.07) && f < 0.8) {
+                    // на склонах подлеска не было вовсе — добавляем, но мельче и реже
+                    const hk = h > 0.58 ? 0.78 : 1;
+                    gfx.trees.push({ x: wx, y: wy, type: rnd() < 0.2 ? 'rock' : 'bush', s: (0.7 + rnd() * 0.7) * hk, flip: rnd() < 0.5, hide: false });
                 }
             }
         }

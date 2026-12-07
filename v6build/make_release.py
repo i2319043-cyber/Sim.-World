@@ -16,7 +16,7 @@ TOP = ["evolution_sim_v6.html", "evolution_sim_v5.html", "REPORT_v6_3d.md", "HAN
 DIST = ["evolution-world.apk"]   # готовый Android-пакет (dist/), md5 6d72f8cb…
 BUILD = ["engine.js", "build_v6.py", "make_release.py", "painted_manifest.js", "people_manifest.js",
          "animals_manifest.js", "splash_uri.txt", "three.min.js", "package.json", "package-lock.json"]
-QA_GLOB = ["qa/*.py", "qa/*contact*.png", "qa/v6_epoch_summary.txt"]
+QA_GLOB = ["qa/*.py", "qa/*contact*.png", "qa/v6_epoch_summary.txt", "qa/v6_tree_slopes.txt"]
 
 
 def add(z, path, arc):
