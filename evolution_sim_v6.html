@@ -12798,14 +12798,43 @@ window.__PAINTED_ANIMALS = {"deer_a": "data:image/png;base64,iVBORw0KGgoAAAANSUh
         const mix3 = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
         const hash2 = (x, y) => { let h = (x * 374761393 + y * 668265263) | 0; h = (h ^ (h >> 13)) * 1274126177; h = h ^ (h >> 16); return (h >>> 0) / 4294967295; };
 
+        // Профиль морского дна. Суша: (h-SEA)/(1-SEA)*ELEV. Под водой линейный
+        // масштаб 90 давал провал всего 54 м при дне, нарисованном на -420:
+        // прибрежный рельеф висел в воде и читался как «затонувшие горы».
+        // Теперь под водой рельеф уходит на такую же глубину, как плоскость дна
+        // (SEABED_Y), поэтому видно настоящий спуск — свал, а не обрыв-обманку.
+        const SEABED_Y = -420;
+        const SHELF_K = 900;            // крутизна сваль­ного шельфа (м на 1 единицу h)
+        const FLAT_DEPTH = 300;         // до этой глубины свал линейный
         const elevAt = (wx, wy) => {
-            const h = heightAt(wx, wy);
-            const e = h > SEA_LVL ? (h - SEA_LVL) / (1 - SEA_LVL) * ELEV : (h - SEA_LVL) * 90;
+            // За границей карты heightAt экстраполирует — и глубина уходила в
+            // -530 глубже плоскости дна. Под водой держим высоту в пределах дна.
+            const h = heightAt(clamp(wx, 0, WORLD), clamp(wy, 0, WORLD));
+            let e;
+            if (h > SEA_LVL) {
+                e = (h - SEA_LVL) / (1 - SEA_LVL) * ELEV;
+            } else {
+                // Свал: линейный до FLAT_DEPTH, дальше плавно ложится на дно.
+                // Без насыщения рельеф проваливался НИЖЕ плоскости дна, и у кромки
+                // карты вырастала отвесная серая стена (её видно с берега).
+                const lin = (SEA_LVL - h) * SHELF_K;
+                e = lin <= FLAT_DEPTH
+                    ? -lin
+                    : -FLAT_DEPTH - (Math.abs(SEABED_Y) - FLAT_DEPTH) * Math.tanh((lin - FLAT_DEPTH) / 114);
+            }
             // Кромка карты: за последние 120 м высота плавно уходит под воду.
             // Без этого рельеф и вода обрываются в поле вертикальной стеной
             // («плита» с квадратной рамкой, видна с любого ракурса).
+            // У кромки карты суша уходит под воду, но ВЫЧИТАНИЕ спуска ломало
+            // подводную часть: глубина проваливалась до -817 при плоскости дна
+            // на -420, и рельеф пробивал дно навылет. Теперь у воды спуск
+            // ограничивает высоту (min), а не вычитается из неё.
             const edge = Math.min(wx, wy, WORLD - wx, WORLD - wy);
-            return edge >= EDGE_FADE ? e : e - (1 - edge / EDGE_FADE) * EDGE_DROP;
+            if (edge >= EDGE_FADE) return e;
+            // clamp обязателен: за границей карты edge отрицателен, drop тоже,
+            // и min(e, -drop) молча выбирал 'e' — дно уходило в -530.
+            const drop = (1 - clamp(edge, 0, EDGE_FADE) / EDGE_FADE) * EDGE_DROP;
+            return Math.min(e, -drop);
         };
 
         const V = {
@@ -12914,7 +12943,25 @@ window.__PAINTED_ANIMALS = {"deer_a": "data:image/png;base64,iVBORw0KGgoAAAANSUh
         function terrainColor(wx, wy, h, m, k, slope) {
             let col;
             if (k === WAT.SEA) {
-                col = mix3([24, 52, 76], [98, 114, 98], clamp01((h - 0.16) / 0.20));   // морское дно: глубина → галька
+                // Морское дно по глубине: светло-песчаный мелководный шельф →
+                // галька → камень → тёмная бездна. Раньше вся толща воды была
+                // окрашена в две точки (24..98), поэтому свал читался плоской
+                // синей заливкой; теперь видно, как дно уходит вниз.
+                const d = clamp01((SEA_LVL - h) / 0.24);          // 0 у уреза → 1 в глубине
+                if (d < 0.30) {
+                    col = mix3([188, 176, 138], [140, 150, 128], d / 0.30);        // песок у берега
+                } else if (d < 0.62) {
+                    col = mix3([140, 150, 128], [86, 108, 104], (d - 0.30) / 0.32); // галька
+                } else {
+                    col = mix3([86, 108, 104], [26, 52, 74], (d - 0.62) / 0.38);    // камень → бездна
+                }
+                // Сбросовые слои на свале — как на обрывах суши, только в сине-сером.
+                const strata = 0.86 + 0.16 * Math.sin(h * 130 + wx * 0.02);
+                const steep = clamp01((slope - 0.10) / 0.30);
+                if (steep > 0.02) col = mix3(col, [62 * strata, 84 * strata, 92 * strata], steep * 0.55);
+                // Водоросли/тёмные пятна на мелководье — не дают песку быть плоским.
+                const algae = clamp01((0.55 + 0.45 * hash2((wx / 55) | 0, (wy / 55) | 0)) - 0.55) * (1 - d);
+                col = mix3(col, [58, 92, 70], algae * 0.5);
             } else if (k === WAT.LAKE || k === WAT.RIVER || k === WAT.POND) {
                 col = mix3([22, 54, 78], [52, 112, 114], clamp01((h - 0.20) / 0.18));  // озёра и реки: сапфир → бирюза
             } else if (k === WAT.SWAMP) {
@@ -13036,10 +13083,12 @@ window.__PAINTED_ANIMALS = {"deer_a": "data:image/png;base64,iVBORw0KGgoAAAANSUh
         // и виден как светлое пятно с резким краем.
         function buildSeafloor() {
             const geo = new THREE.PlaneGeometry(18000, 18000, 1, 1);
-            const mat = new THREE.MeshBasicMaterial({ color: 0x14384f, depthWrite: true });
+            // цвет дна близок к глубокой воде: сквозь прозрачную воду он не должен
+            // читаться «светлой плитой» на горизонте
+            const mat = new THREE.MeshBasicMaterial({ color: 0x0e2b3f, depthWrite: true });
             const mesh = new THREE.Mesh(geo, mat);
             mesh.rotation.x = -Math.PI / 2;
-            mesh.position.set(WORLD / 2, -420, WORLD / 2);
+            mesh.position.set(WORLD / 2, SEABED_Y - 14, WORLD / 2);
             mesh.renderOrder = -5;
             return mesh;
         }
@@ -13052,8 +13101,11 @@ window.__PAINTED_ANIMALS = {"deer_a": "data:image/png;base64,iVBORw0KGgoAAAANSUh
             // даже с самой широкой камеры (дальность ~9 км при минимальном зуме).
             const WATER_SIZE = 18000;
             const geo = new THREE.PlaneGeometry(WATER_SIZE, WATER_SIZE, 1, 1);
+            // Прозрачность 0.80 делала воду почти непроницаемой: подводный свал
+            // (и вся работа по глубине) не читался вовсе — у берега был ровный
+            // тёмно-синий лист. 0.62 оставляет глубину тёмной, но показывает дно.
             const mat = new THREE.MeshPhongMaterial({
-                color: 0x28597f, transparent: true, opacity: 0.80,
+                color: 0x28597f, transparent: true, opacity: 0.62,
                 specular: 0xd6eef8, shininess: 150,
                 map: t, emissive: 0x062236, depthWrite: false
             });
@@ -13181,7 +13233,9 @@ window.__PAINTED_ANIMALS = {"deer_a": "data:image/png;base64,iVBORw0KGgoAAAANSUh
             if (sim.weather === 'Дождь') { V.scene.fog.near = 950 * kf; V.scene.fog.far = 2900 * kf; }
             else if (sim.weather === 'Шторм') { V.scene.fog.near = 640 * kf; V.scene.fog.far = 2150 * kf; }
             else if (sim.weather === 'Снег') { V.scene.fog.near = 1050 * kf; V.scene.fog.far = 3050 * kf; }
-            else { V.scene.fog.near = 1350 * kf; V.scene.fog.far = 3900 * kf; }
+            // far дальше: туман у горизонта имеет цвет неба (#dff0f6), и на прежнем
+            // far=3900 дальняя вода выбеливалась в молоко ещё до горизонта.
+            else { V.scene.fog.near = 2100 * kf; V.scene.fog.far = 5600 * kf; }
             V.hemi.intensity = (0.34 + 0.36 * dayF) * wDim + (1 - wDim) * 0.30;
             V.hemi.color.setRGB(lerp(0.34, 0.80, dayF), lerp(0.40, 0.90, dayF), lerp(0.58, 1.0, dayF));
             V.dir.intensity = (0.14 + 1.32 * clamp01((s + 0.08) / 0.6)) * wDim;
@@ -14488,6 +14542,15 @@ window.__PAINTED_ANIMALS = {"deer_a": "data:image/png;base64,iVBORw0KGgoAAAANSUh
             get failReason() { return V.failReason; },
             // что реально собрано в 3D-сцене (для автотестов)
             get builtStage() { return V.stageBuilt || 0; },
+            // отладка (только чтение): сцена и вода — для замеров тумана/прозрачности
+            get scene() { return V.scene; },
+            elevAt: (x, y) => elevAt(x, y),
+            get water() { return V.water; },
+            get depthProfile() {
+                const out = [];
+                for (let d = 0; d <= 800; d += 50) out.push([d, Math.round(elevAt(700 - d, 780))]);
+                return out;
+            },
             get builtBuildings() { return V.nBuildings || 0; },
             cam: V.cam,
             // отладка/авто-тесты: проекция мировой точки (x,y) в экранные пиксели канваса
