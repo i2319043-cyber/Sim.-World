@@ -63,6 +63,7 @@
             treeMesh: null, treeAtlas: null, treeSeason: -1, treeCount: 0, stageLevel: -1,
             staticShadows: null,
             houses: [], buildings: [], people: new Map(), animals: new Map(), fires: [],
+            badges: new Map(), badgeTex: null, badgeTexGen: -1,
             personCursor: 0, animalCursor: 0, lastT: 0, dprSet: 0,
             ring: null, line: null,
             root: null
@@ -1246,6 +1247,210 @@
             paintBake(q, 160, 160);
             rec.tex.needsUpdate = true;
         }
+        // ---------- значки состояния над жителями ----------
+        // В 2D значки рисует drawStatusBadge(); в 3D их не было вовсе, и жителей
+        // приходилось искать по всему острову. Здесь тот же personStatus(), но
+        // вместо canvas-эмодзи — «лицо», нарисованное фигурами: эмодзи в WebGL-
+        // текстуре выглядят по-разному на каждой платформе, а фигуры одинаковы.
+        const BADGE_STYLE = {
+            happy:   { face: 'smile',  c: '#e0a800', ring: '#ffd75e' },
+            sad:     { face: 'frown',  c: '#5b7fa6', ring: '#8fb4d8' },
+            angry:   { face: 'angry',  c: '#dc2626', ring: '#ff7b6b' },
+            fear:    { face: 'fear',   c: '#7c3aed', ring: '#b28bff' },
+            hurt:    { face: 'hurt',   c: '#e5484d', ring: '#ff8f93' },
+            starve:  { face: 'hungry', c: '#e5484d', ring: '#ff8f93' },
+            hungry:  { face: 'hungry', c: '#f59e0b', ring: '#ffc457' },
+            tired:   { face: 'sleep',  c: '#7c5ce0', ring: '#a58cff' },
+            sleep:   { face: 'sleep',  c: '#6366f1', ring: '#9aa2ff' },
+            confused:{ face: 'quest',  c: '#f59e0b', ring: '#ffc457' },
+            think:   { face: 'think',  c: '#5b8def', ring: '#9dc0ff' },
+            cuddle:  { face: 'heart',  c: '#ec4899', ring: '#ff9ecb' },
+            court:   { face: 'heart',  c: '#ec4899', ring: '#ff9ecb' },
+            preg:    { face: 'heart',  c: '#ec5b9a', ring: '#ffa8cf' },
+            social:  { face: 'talk',   c: '#38bdf8', ring: '#8fe3ff' },
+            war:     { face: 'sword',  c: '#ea580c', ring: '#ffa07a' },
+            lonely:  { face: 'frown',  c: '#5b7fa6', ring: '#8fb4d8' }
+        };
+        const BADGE_EMOJI = { eat: '🍽️', forage: '🧺', hunt: '🏹', farm: '🌾', chop: '🪓', craft: '🔨',
+            tool: '🛠️', study: '💡', trade: '💰', heal: '💊', patrol: '🛡️', deliver: '📦', play: '🎈',
+            home: '🏠', wander: '🚶', drink: '💧', fish: '🐟', swim: '🏊', share: '🤲', council: '🗣️',
+            firefight: '🧯', rescue: '🚑', evacuate: '🏃', workday: '⛏️', festival: '🎉' };
+
+        function drawBadgeFace(g, kind, col) {
+            const cx = 32, cy = 33, R = 22;
+            // тень и полусфера
+            g.fillStyle = 'rgba(6,12,24,0.35)';
+            g.beginPath(); g.ellipse(cx + 2, cy + 3, R + 1, R + 1, 0, 0, 6.3); g.fill();
+            const gr = g.createRadialGradient(cx - 7, cy - 9, 2, cx, cy, R + 3);
+            gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.72, '#eef2f8'); gr.addColorStop(1, '#c9d2e0');
+            g.fillStyle = gr; g.beginPath(); g.arc(cx, cy, R, 0, 6.3); g.fill();
+            g.lineWidth = 3.2; g.strokeStyle = col; g.beginPath(); g.arc(cx, cy, R - 1, 0, 6.3); g.stroke();
+            g.lineCap = 'round';
+            const ink = '#25303f';
+            if (kind === 'smile' || kind === 'talk') {
+                g.fillStyle = ink;
+                g.beginPath(); g.arc(cx - 8, cy - 6, 2.7, 0, 6.3); g.fill();
+                g.beginPath(); g.arc(cx + 8, cy - 6, 2.7, 0, 6.3); g.fill();
+                g.strokeStyle = ink; g.lineWidth = 2.6;
+                g.beginPath(); g.arc(cx, cy + 2, 9, 0.25 * Math.PI, 0.75 * Math.PI); g.stroke();
+            } else if (kind === 'frown') {
+                g.fillStyle = ink;
+                g.beginPath(); g.arc(cx - 8, cy - 5, 2.7, 0, 6.3); g.fill();
+                g.beginPath(); g.arc(cx + 8, cy - 5, 2.7, 0, 6.3); g.fill();
+                g.strokeStyle = ink; g.lineWidth = 2.6;
+                g.beginPath(); g.arc(cx, cy + 16, 9, 1.22 * Math.PI, 1.78 * Math.PI); g.stroke();
+            } else if (kind === 'angry') {
+                g.strokeStyle = ink; g.lineWidth = 3;
+                g.beginPath(); g.moveTo(cx - 14, cy - 12); g.lineTo(cx - 4, cy - 7); g.stroke();
+                g.beginPath(); g.moveTo(cx + 14, cy - 12); g.lineTo(cx + 4, cy - 7); g.stroke();
+                g.fillStyle = ink;
+                g.beginPath(); g.arc(cx - 7, cy - 2, 2.6, 0, 6.3); g.fill();
+                g.beginPath(); g.arc(cx + 7, cy - 2, 2.6, 0, 6.3); g.fill();
+                g.strokeStyle = ink; g.lineWidth = 2.6;
+                g.beginPath(); g.moveTo(cx - 8, cy + 12); g.lineTo(cx + 8, cy + 12); g.stroke();
+            } else if (kind === 'fear') {
+                g.fillStyle = ink;
+                g.beginPath(); g.arc(cx - 8, cy - 5, 3.4, 0, 6.3); g.fill();
+                g.beginPath(); g.arc(cx + 8, cy - 5, 3.4, 0, 6.3); g.fill();
+                g.strokeStyle = ink; g.lineWidth = 2.4;
+                g.beginPath(); g.ellipse(cx, cy + 10, 5, 6.5, 0, 0, 6.3); g.stroke();
+                // капли пота
+                g.fillStyle = '#5b8def';
+                g.beginPath(); g.ellipse(cx + 16, cy - 13, 3, 4.6, 0.3, 0, 6.3); g.fill();
+            } else if (kind === 'hurt') {
+                g.strokeStyle = ink; g.lineWidth = 3;
+                g.beginPath(); g.moveTo(cx - 12, cy - 9); g.lineTo(cx - 4, cy - 1); g.moveTo(cx - 4, cy - 9); g.lineTo(cx - 12, cy - 1); g.stroke();
+                g.beginPath(); g.moveTo(cx + 4, cy - 9); g.lineTo(cx + 12, cy - 1); g.moveTo(cx + 12, cy - 9); g.lineTo(cx + 4, cy - 1); g.stroke();
+                g.beginPath(); g.moveTo(cx - 7, cy + 12); g.lineTo(cx + 7, cy + 12); g.stroke();
+                g.fillStyle = col; g.beginPath(); g.arc(cx + 17, cy + 6, 3.4, 0, 6.3); g.fill();
+            } else if (kind === 'hungry') {
+                g.fillStyle = ink;
+                g.beginPath(); g.arc(cx - 8, cy - 5, 2.7, 0, 6.3); g.fill();
+                g.beginPath(); g.arc(cx + 8, cy - 5, 2.7, 0, 6.3); g.fill();
+                g.strokeStyle = ink; g.lineWidth = 2.6;
+                g.beginPath(); g.ellipse(cx, cy + 11, 6, 4.4, 0, 0, 2 * Math.PI); g.stroke();
+            } else if (kind === 'sleep') {
+                g.strokeStyle = ink; g.lineWidth = 2.6;
+                g.beginPath(); g.arc(cx - 8, cy - 3, 5, 0.15 * Math.PI, 0.85 * Math.PI); g.stroke();
+                g.beginPath(); g.arc(cx + 8, cy - 3, 5, 0.15 * Math.PI, 0.85 * Math.PI); g.stroke();
+                g.beginPath(); g.ellipse(cx, cy + 11, 3.6, 4.4, 0, 0, 6.3); g.stroke();
+                // «Z»
+                g.strokeStyle = col; g.lineWidth = 2.6;
+                g.beginPath(); g.moveTo(cx + 13, cy - 20); g.lineTo(cx + 21, cy - 20); g.lineTo(cx + 13, cy - 12); g.lineTo(cx + 21, cy - 12); g.stroke();
+            } else if (kind === 'quest') {
+                g.fillStyle = col;
+                g.font = 'bold 30px Inter, Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+                g.fillText('?', cx, cy + 1);
+            } else if (kind === 'think') {
+                g.fillStyle = ink;
+                g.beginPath(); g.arc(cx - 8, cy - 5, 2.7, 0, 6.3); g.fill();
+                g.beginPath(); g.arc(cx + 8, cy - 5, 2.7, 0, 6.3); g.fill();
+                g.strokeStyle = ink; g.lineWidth = 2.6; g.beginPath(); g.moveTo(cx - 6, cy + 11); g.lineTo(cx + 6, cy + 11); g.stroke();
+                g.fillStyle = col;
+                g.beginPath(); g.arc(cx + 20, cy - 18, 3.4, 0, 6.3); g.fill();
+                g.beginPath(); g.arc(cx + 26, cy - 24, 2.4, 0, 6.3); g.fill();
+            } else if (kind === 'heart') {
+                g.fillStyle = '#ec4899';
+                const hx = cx, hy = cy + 1, s0 = 13;
+                g.beginPath();
+                g.moveTo(hx, hy + s0 * 0.75);
+                g.bezierCurveTo(hx - s0 * 1.5, hy - s0 * 0.35, hx - s0 * 0.55, hy - s0 * 1.15, hx, hy - s0 * 0.35);
+                g.bezierCurveTo(hx + s0 * 0.55, hy - s0 * 1.15, hx + s0 * 1.5, hy - s0 * 0.35, hx, hy + s0 * 0.75);
+                g.fill();
+            } else if (kind === 'sword') {
+                g.strokeStyle = '#c2410c'; g.lineWidth = 4; g.lineCap = 'round';
+                g.beginPath(); g.moveTo(cx - 10, cy + 10); g.lineTo(cx + 10, cy - 10); g.stroke();
+                g.strokeStyle = ink; g.lineWidth = 3;
+                g.beginPath(); g.moveTo(cx - 12, cy + 2); g.lineTo(cx - 2, cy + 12); g.stroke();
+            }
+        }
+        // Текстура одного значка: состояние → canvas. Кэш, чтобы не перерисовывать.
+        // Раньше здесь был атлас 4×4 на Mesh-плоскости, и значки были видны «с ребра»
+        // (камера смотрит сверху под углом) — в кадре они превращались в полоски.
+        // Теперь каждый значок — THREE.Sprite, он всегда развёрнут к камере.
+        const BADGE_TEX = new Map();
+        function badgeTexture(k) {
+            if (BADGE_TEX.has(k)) return BADGE_TEX.get(k);
+            const CELL = 96;
+            const cv = document.createElement('canvas');
+            cv.width = cv.height = CELL;
+            const g = cv.getContext('2d');
+            g.save();
+            g.scale(CELL / 64, CELL / 64);            // рисуем в системе 64×64
+            const style = BADGE_STYLE[k];
+            const st = (typeof ST !== 'undefined' && ST[k]) || null;
+            const col = (style && style.c) || (st && st.c) || '#64748b';
+            if (style && style.face && style.face !== 'emoji') {
+                drawBadgeFace(g, style.face, col);
+            } else {
+                // «что делает» — эмодзи в белом кружке с цветным кольцом
+                g.fillStyle = 'rgba(6,12,24,0.32)';
+                g.beginPath(); g.ellipse(34, 36, 23, 23, 0, 0, 6.3); g.fill();
+                const gr = g.createRadialGradient(25, 24, 2, 32, 33, 25);
+                gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.72, '#eef2f8'); gr.addColorStop(1, '#c9d2e0');
+                g.fillStyle = gr; g.beginPath(); g.arc(32, 33, 22, 0, 6.3); g.fill();
+                g.lineWidth = 3.2; g.strokeStyle = col; g.beginPath(); g.arc(32, 33, 21, 0, 6.3); g.stroke();
+                g.font = '26px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';
+                g.textAlign = 'center'; g.textBaseline = 'middle';
+                g.fillText((st && st.g) || '•', 32, 34);
+            }
+            g.restore();
+            const tex = new THREE.CanvasTexture(cv);
+            tex.colorSpace = THREE.SRGBColorSpace;
+            tex.generateMipmaps = false; tex.minFilter = THREE.LinearFilter;
+            BADGE_TEX.set(k, tex);
+            return tex;
+        }
+        function badgeStateOf(p) {
+            try { return personStatus(p).k; } catch (_) { return 'think'; }
+        }
+        function ensureBadge(p) {
+            let rec = V.badges.get(p.id);
+            if (rec) return rec;
+            const mat = new THREE.SpriteMaterial({
+                transparent: true, depthWrite: false, depthTest: false,
+                toneMapped: false, sizeAttenuation: true
+            });
+            const sp = new THREE.Sprite(mat);
+            sp.renderOrder = 30;              // после людей и домов: значок не прячется
+            V.scene.add(sp);
+            rec = { sp, mat };
+            V.badges.set(p.id, rec);
+            return rec;
+        }
+        function syncBadges() {
+            const seen = new Set();
+            for (const p of sim.people) {
+                const k = badgeStateOf(p);
+                const rec = ensureBadge(p);
+                const tex = badgeTexture(k);
+                if (rec.mat.map !== tex) { rec.mat.map = tex; rec.mat.needsUpdate = true; }
+                const S = personGfx(p);
+                const sleeping = p.life && p.life.act === 'sleep' && !p.life.walk;
+                const adult = isAdult(p);
+                const ex = p.x, ez = p.y, ey = elevAt(ex, ez);
+                const mv = Math.max(0, Math.min(1, S.mv || 0));
+                const lift = sleeping ? 0 : Math.abs(Math.sin(S.phase || 0)) * mv;
+                const H = adult ? 34 : 24;
+                const bob = Math.sin(sim.tickCount * 0.07 + (p.id.charCodeAt(2) || 7)) * 2.4;
+                // Угловой размер постоянный: на общем плане значок не превращается в точку
+                const camDist = 760 / Math.pow(clamp(sim.camera.zoom, 0.22, 5), 0.9);
+                // размер: заметно меньше, иначе на плане посёлка значки слипаются
+                const sc = Math.max(13, 0.042 * camDist);
+                rec.sp.position.set(ex, ey + 1.5 + lift * 1.5 + H + sc * 0.62 + bob, ez);
+                const st = (typeof ST !== 'undefined' && ST[k]) || null;
+                const pulse = st && st.pulse ? 1 + 0.08 * Math.sin(sim.tickCount * 0.22) : 1;
+                rec.sp.scale.set(sc * pulse, sc * pulse, 1);
+                rec.sp.visible = true;
+                seen.add(p.id);
+            }
+            for (const [id, rec] of V.badges) {
+                if (seen.has(id)) continue;
+                V.scene.remove(rec.sp); rec.mat.dispose();
+                V.badges.delete(id);
+            }
+        }
+
         function syncPeople(now) {
             const warOn = !!sim.war?.active, tech = sim.weaponTech?.level || 1;
             const seen = new Set();
@@ -1663,7 +1868,7 @@
                     V.treeSeason = sim.seasonIndex;   // rebuild() пересоберёт атлас деревьев сам
                     rebuild();
                 }
-                syncPeople(now); syncAnimals(now); syncFires(); updateSelection();
+                syncPeople(now); syncBadges(); syncAnimals(now); syncFires(); updateSelection();
                 const targetDpr = (gfx.q <= 1 ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.5));
                 if (Math.abs(targetDpr - V.dprSet) > 0.02) { V.dprSet = targetDpr; V.renderer.setPixelRatio(targetDpr); }
                 V.renderer.render(V.scene, V.camera);
@@ -1759,6 +1964,7 @@
             get builtStage() { return V.stageBuilt || 0; },
             // отладка (только чтение): сцена и вода — для замеров тумана/прозрачности
             get scene() { return V.scene; },
+            get camera() { return V.camera; },
             elevAt: (x, y) => elevAt(x, y),
             get water() { return V.water; },
             get depthProfile() {
