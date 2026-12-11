@@ -109,10 +109,20 @@ async def main():
             // проходила ложно — поэтому фиксируем 0
             out.scaleMin = out.scales.length ? Math.min(...out.scales) : 0;
             out.scaleMax = out.scales.length ? Math.max(...out.scales) : 0;
+            // экранный размер: высота вьюпорта * scale / (2 * dist * tan(fov/2)), fov 46°
+            const vh = window.innerHeight, fovK = 2 * Math.tan(23 * Math.PI / 180);
+            out.px = __V6.scene ? [] : [];
+            __V6.scene.traverse(o => {
+                if (o.renderOrder !== 30) return;
+                const d = cam.position.distanceTo(o.position);
+                out.px.push(Math.round(vh * o.scale.y / (d * fovK)));
+            });
+            out.pxMin = out.px.length ? Math.min(...out.px) : 0;
+            out.pxMax = out.px.length ? Math.max(...out.px) : 0;
             return out;
         }""")
         print(f"   значков: {info['total']} (sprite {info['sprites']}, плоскости {info['planes']}), "
-              f"в кадре: {info['inView']}, размер {info['scaleMin']}–{info['scaleMax']}")
+              f"в кадре: {info['inView']}, размер {info['pxMin']}–{info['pxMax']} px")
 
         check(info['total'] == info['people'], 'значок у каждого жителя',
               f"{info['total']} из {info['people']}")
@@ -121,8 +131,12 @@ async def main():
         check(info['inView'] >= 3, 'значки попадают в кадр', f"{info['inView']}")
         check(info['uniqueStates'] >= 5, 'состояния различаются',
               f"{info['uniqueStates']} разных")
-        check(info['total'] > 0 and 8 <= info['scaleMin'] and info['scaleMax'] <= 400,
-              'размер в разумных пределах', f"{info['scaleMin']}–{info['scaleMax']}")
+        # Размер мерим на ЭКРАНЕ, а не в мировых единицах: мир масштабируется
+        # камерой, и «мировые 7» при близком зуме — это те же 13 px на экране.
+        # Раньше проверка смотрела o.scale и ложно падала при зуме 1.4.
+        check(info['total'] > 0 and 8 <= info['pxMin'] and info['pxMax'] <= 48,
+              'размер в разумных пределах (на экране)',
+              f"{info['pxMin']}–{info['pxMax']} px")
         check(len(errs) == 0, 'нет pageerror', f'{len(errs)}' if errs else '0')
 
         # значок не прячется за домами: depthTest выключен
@@ -136,7 +150,7 @@ async def main():
 
         txt = (f"жителей {info['people']}, значков {info['total']}, "
                f"в кадре {info['inView']}, состояний {info['uniqueStates']}\n"
-               f"размер {info['scaleMin']}–{info['scaleMax']}\n")
+               f"размер {info['pxMin']}–{info['pxMax']} px экрана\n")
         (OUT / 'v6_badges_check.txt').write_text(txt, encoding='utf-8')
         print(f"\nИТОГ: {ok} ок, {fail} провалено")
         await browser.close()

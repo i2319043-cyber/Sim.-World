@@ -447,6 +447,7 @@
                 <button id="actDeclareWar" type="button" class="glass-btn py-1 px-2 text-[11px] text-left">⚔️ Война / мир</button>
                 <button id="actUpgradeWeapon" type="button" class="glass-btn py-1 px-2 text-[11px] text-left">🔫 Модернизация оружия</button>
                 <button id="actGrowSettlement" type="button" class="glass-btn py-1 px-2 text-[11px] text-left col-span-2">🏙️ Развитие поселения / города</button>
+                <button id="actFormFaction" type="button" class="glass-btn py-1 px-2 text-[11px] text-left">🚩 Новая фракция</button>
             </div>
         </div>
 
@@ -476,6 +477,13 @@
 
     <!-- Правая панель -->
     <aside id="rightDrawer" class="drawer drawer-right hud-chrome fixed top-20 right-3 bottom-3 z-20 w-80 max-w-[92vw] flex flex-col gap-2.5 overflow-y-auto custom-scroll text-xs">
+        <div class="rounded-xl bg-slate-900/40 border border-white/10 p-2 space-y-1 text-[11px]">
+            <div class="flex items-center justify-between">
+                <span class="font-semibold text-amber-200">🚩 Фракции и кланы</span>
+                <span id="facAlert" class="text-[10px] text-slate-400"></span>
+            </div>
+            <div id="facBody" class="text-slate-200 space-y-0.5">Община ещё не разделилась на группы.</div>
+        </div>
         <div class="glass-panel p-3 space-y-2">
             <div class="flex items-center justify-between border-b border-white/15 pb-1.5">
                 <span class="font-bold text-sky-300">🧭 Фокус на жителе</span>
@@ -4626,7 +4634,8 @@ three/build/three.module.js:
             sim.war.frontX = 1050 + Math.random() * 400;
             sim.war.frontY = 1050 + Math.random() * 400;
             sim.people.forEach((p, idx) => {
-                p.faction = idx % 2 === 0 ? sim.war.factions[0] : sim.war.factions[1];
+                // делим не по чётности, а по фракциям, если они есть
+                if (!facAssignWar()) p.faction = idx % 2 === 0 ? sim.war.factions[0] : sim.war.factions[1];
                 p.weaponTier = sim.weaponTech.level;
                 recordPersonCausalEvent(p, 22, `Война (${sim.tacticalFormation}) между ${sim.war.factions[0]} и ${sim.war.factions[1]}`, p.faction, 8.8);
                 p.lastEvent = `Мобилизация (${p.faction})`;
@@ -4893,7 +4902,8 @@ three/build/three.module.js:
             id, name, age,
             socialClass: cls,
             role,
-            faction: opts.faction || (sim.people.length % 2 === 0 ? 'Союз Севера' : 'Лига Юга'),
+            faction: opts.faction || null,
+            factionId: null,
             weaponTier: sim.weaponTech?.level || 1,
             hp: 100,
             legalStatus: 'Законопослушный',
@@ -5692,6 +5702,477 @@ three/build/three.module.js:
             addChronicle(`💍 Свадьба: ${p.name} и ${partner.name}.`);
         }
     }
+    // =========================================================================
+    // 5z. ФРАКЦИИ, ПАРТИИ, ГРУППЫ, КЛАНЫ
+    // =========================================================================
+    // До этого у жителя было поле p.faction, но оно проставлялось по чётности
+    // индекса в момент объявления войны — то есть «фракция» была меткой для
+    // боя, а не сообществом. Здесь фракции появляются сами: по общим чертам
+    // характера, общему делу и соседству. У каждой есть лидер, казна, идея,
+    // отношения с другими и память об обидах.
+    //
+    // Клан отличается от партии не названием, а правилом вступления: в клан
+    // входят по родству, в партию — по убеждениям, в группу — по делу.
+
+    const FACTION_KINDS = {
+        clan:    { icon: '🩸', label: 'клан',    word: 'клан',    join: 'по крови' },
+        party:   { icon: '🚩', label: 'партия',  word: 'партия',  join: 'по убеждениям' },
+        group:   { icon: '🤝', label: 'группа',  word: 'группа',  join: 'по делу' },
+        faction: { icon: '⚔️', label: 'фракция', word: 'фракция', join: 'по интересам' }
+    };
+
+    // Идеи фракций: к чему они стремятся. Идея задаёт, какие действия общины
+    // фракция одобряет, а какие порицает — от этого зависит её вес в летописи.
+    const FACTION_IDEAS = {
+        order:   { name: 'Порядок',   icon: '🛡️', like: ['court', 'patrol', 'law'],      dislike: ['crime', 'riot'] },
+        freedom: { name: 'Свобода',   icon: '🕊️', like: ['trade', 'craft', 'festival'], dislike: ['war', 'tax'] },
+        labor:   { name: 'Труд',      icon: '⛏️', like: ['work', 'farm', 'build'],       dislike: ['idle', 'crime'] },
+        faith:   { name: 'Вера',      icon: '🕯️', like: ['festival', 'tradition'],       dislike: ['crime', 'war'] },
+        progress:{ name: 'Прогресс',  icon: '🔬', like: ['science', 'build', 'trade'],   dislike: ['tradition'] },
+        blood:   { name: 'Родня',     icon: '🔥', like: ['family', 'festival'],          dislike: ['war'] }
+    };
+
+    // Палитра фракций: цвет нашивки в 3D и цвет в панели.
+    const FACTION_PALETTE = ['#4a8fe0', '#e04a4a', '#3fbf7f', '#d9a441', '#a855f7', '#22b8cf', '#f06292', '#8d6e63'];
+
+    function facInit() {
+        if (!sim.factions) sim.factions = [];
+        if (!sim._facNextId) sim._facNextId = 1;
+        if (!sim._facNextBadge) sim._facNextBadge = 1;
+        if (sim.factionLog === undefined) sim.factionLog = [];
+    }
+
+    function facKindOf(f) { return FACTION_KINDS[f.kind] || FACTION_KINDS.group; }
+
+    function facMembers(f) {
+        if (!f || !Array.isArray(f.memberIds)) return [];
+        return f.memberIds.map((id) => sim.people.find((p) => p.id === id)).filter(Boolean);
+    }
+
+    // Вес фракции = люди × их влияние. Лидер весит больше, ребёнок — меньше.
+    function facWeight(f) {
+        let w = 0;
+        for (const p of facMembers(f)) {
+            w += 1 + ((p.rep || 0) * 0.5) + (p.id === f.leaderId ? 2 : 0);
+        }
+        return Number(w.toFixed(1));
+    }
+
+    // Общая черта — среднее по членам. По ней фракции и сравниваются.
+    function facTrait(f, key) {
+        const ms = facMembers(f);
+        if (!ms.length) return 0.5;
+        let s = 0;
+        for (const p of ms) s += (p.tr && p.tr[key]) || 0.5;
+        return s / ms.length;
+    }
+
+    function facCreate(kind, opts = {}) {
+        facInit();
+        const ideaKeys = Object.keys(FACTION_IDEAS);
+        const ideaKey = opts.idea && FACTION_IDEAS[opts.idea] ? opts.idea
+            : ideaKeys[Math.floor(Math.random() * ideaKeys.length)];
+        const color = FACTION_PALETTE[(sim._facNextBadge++ - 1) % FACTION_PALETTE.length];
+        const f = {
+            id: 'F' + (sim._facNextId++),
+            name: opts.name || facName(kind, ideaKey),
+            kind,
+            idea: ideaKey,
+            color,
+            memberIds: [],
+            leaderId: null,
+            mood: 55,              // довольство фракции положением в общине
+            loyalty: 60,           // насколько члены держатся вместе
+            wealth: 0,
+            formed: sim.year,
+            formedTick: sim.tickCount,
+            history: []
+        };
+        sim.factions.push(f);
+        if (opts.members) for (const p of opts.members) facJoin(f, p, true);
+        facElectLeader(f);
+        facLog(f, `Основана ${facKindOf(f).label} «${f.name}»`);
+        return f;
+    }
+
+    function facName(kind, ideaKey) {
+        const idea = FACTION_IDEAS[ideaKey] || FACTION_IDEAS.order;
+        const base = {
+            clan: ['Род', 'Дом', 'Семья'],
+            party: ['Партия', 'Союз', 'Лига'],
+            group: ['Артель', 'Круг', 'Товарищество'],
+            faction: ['Фракция', 'Блок', 'Движение']
+        }[kind] || ['Круг'];
+        const suffix = ['Севера', 'Юга', 'Очага', 'Реки', 'Камня', 'Костров', 'Ветвей', 'Тишины'];
+        // имена должны различаться: иначе в панели две «Фракции «Прогресс Ветвей»»
+        // с разными людьми, и непонятно, кто есть кто
+        for (let tries = 0; tries < 40; tries++) {
+            const word = base[Math.floor(Math.random() * base.length)];
+            const s = suffix[Math.floor(Math.random() * suffix.length)];
+            const name = `${word} «${idea.name} ${s}»`;
+            if (!(sim.factions || []).some((x) => x.name === name)) return name;
+        }
+        return `${base[0]} «${idea.name} ${sim._facNextId}»`;
+    }
+
+    function facLog(f, text) {
+        if (!f) return;
+        if (!Array.isArray(f.history)) f.history = [];
+        f.history.unshift({ y: sim.year, text });
+        if (f.history.length > 12) f.history.pop();
+        if (sim.factionLog) {
+            sim.factionLog.unshift({ y: sim.year, t: text, f: f.id });
+            if (sim.factionLog.length > 40) sim.factionLog.pop();
+        }
+    }
+
+    // Вступление: у человека одна фракция. Клан важнее партии — кровь не
+    // переписывается, поэтому клановая принадлежность не перебивается партией.
+    function facJoin(f, p, silent) {
+        if (!f || !p) return false;
+        facInit();
+        if (p.factionId) {
+            const old = sim.factions.find((x) => x.id === p.factionId);
+            if (old && old.kind === 'clan' && f.kind !== 'clan') return false;
+            if (old) facLeave(old, p, true);
+        }
+        if (!f.memberIds.includes(p.id)) f.memberIds.push(p.id);
+        p.factionId = f.id;
+        p.faction = f.name;
+        if (!silent) {
+            psyImpulse(p, 'joy', 4);
+            psyImpulse(p, 'attach', 6);
+        }
+        return true;
+    }
+
+    function facLeave(f, p, silent) {
+        if (!f || !p) return;
+        f.memberIds = (f.memberIds || []).filter((id) => id !== p.id);
+        if (p.factionId === f.id) { p.factionId = null; p.faction = null; }
+        if (!silent) {
+            psyImpulse(p, 'sad', 6);
+            psyImpulse(p, 'resent', 5);
+        }
+        if (f.leaderId === p.id) facElectLeader(f);
+    }
+
+    // Лидер — самый влиятельный и общительный взрослый. Если лидер ушёл из
+    // мира (умер), фракция не должна остаться без головы.
+    function facElectLeader(f) {
+        if (!f) return null;
+        const ms = facMembers(f).filter((p) => isAdult(p));
+        if (!ms.length) { f.leaderId = null; return null; }
+        const score = (p) => (p.rep || 0) * 2 + ((p.tr && p.tr.leadership) || 0.5) * 6
+            + ((p.tr && p.tr.sociability) || 0.5) * 3 + (p.id === f.leaderId ? 1.2 : 0);
+        ms.sort((a, b) => score(b) - score(a));
+        const prev = f.leaderId;
+        f.leaderId = ms[0].id;
+        if (prev && prev !== f.leaderId) facLog(f, `Новый лидер — ${ms[0].name}`);
+        return ms[0];
+    }
+
+    // Родство для клана: кровь (родитель-ребёнок) или брак. Двое женатых без
+    // взрослых детей клана не образуют — нужен третий.
+    function facKinship(a, b) {
+        if (!a || !b) return false;
+        if (isRelative(a, b)) return true;
+        return !!((a.partnerId && a.partnerId === b.id) || (b.partnerId && b.partnerId === a.id));
+    }
+
+    // Совместимость человека с фракцией: общие черты (партия) или родство (клан)
+    // или общее дело (группа).
+    function facAffinity(f, p) {
+        if (!f || !p || !p.tr) return 0;
+        if (f.kind === 'clan') {
+            const kin = f.memberIds.some((id) => {
+                const q = sim.people.find((x) => x.id === id);
+                return q && facKinship(p, q);
+            });
+            return kin ? 1 : 0;
+        }
+        let d = 0;
+        const keys = f.kind === 'party'
+            ? ['honesty', 'ambition', 'sociability', 'courage', 'discipline']
+            : ['diligence', 'sociability', 'empathy', 'curiosity'];
+        for (const k of keys) d += 1 - Math.abs(((p.tr[k] ?? 0.5)) - facTrait(f, k));
+        let a = d / keys.length;
+        if (f.kind === 'group') {
+            if (p.role === (f.role || '')) a += 0.25;      // артель по ремеслу
+            if (p.factionId) a -= 0.15;
+        } else if (p.factionId) a -= 0.3;
+        return Number(a.toFixed(3));
+    }
+
+    // ---- рождение фракций ----
+    // Правила намеренно простые и проверяемые: не появится фракция из одного
+    // человека, не появится вторая фракция того же рода с тем же лидером.
+    function facTryForm() {
+        facInit();
+        const adults = sim.people.filter((p) => isAdult(p) && p.tr);
+        if (adults.length < 4) return null;
+        const free = adults.filter((p) => !p.factionId);
+        if (free.length < 3) return null;
+
+        // 1) клан: если в общине есть родня, но клана у неё ещё нет.
+        // Клан — это не пара: нужен третий взрослый, связанный кровью или браком.
+        // Иначе каждый женатый двор стал бы «кланом», и посёлок распался бы на пары.
+        for (const p of free) {
+            const kin = sim.people.filter((q) => q !== p && isAdult(q) && !q.factionId && facKinship(p, q));
+            if (kin.length >= 2) {
+                const f = facCreate('clan', { members: [p, ...kin.slice(0, 4)], idea: 'blood' });
+                facChron(f, `${facKindOf(f).icon} Сложился ${facKindOf(f).word} «${f.name}» — ${f.memberIds.length} родичей.`);
+                return f;
+            }
+        }
+        // 2) партия: из недовольных или из тех, кто высоко ценит порядок
+        if (!sim.factions.some((f) => f.kind === 'party') && free.length >= 4) {
+            if (sim.corruption > 22 || sim.crimeIndex > 18 || Math.random() < 0.5) {
+                const f = facCreate('party', { idea: 'order', members: free.slice(0, Math.max(3, Math.round(free.length * 0.4))) });
+                facChron(f, `${facKindOf(f).icon} Образовалась ${facKindOf(f).word} «${f.name}» — требуют порядка (коррупция ${Math.round(sim.corruption)}%).`);
+                return f;
+            }
+        }
+        // 3) группа/артель: по общему делу и ремеслу
+        if (!sim.factions.some((f) => f.kind === 'group') && free.length >= 3) {
+            const role = free[0].role;
+            const same = free.filter((p) => p.role === role).slice(0, 4);
+            if (same.length >= 2) {
+                const f = facCreate('group', { idea: 'labor', members: same });
+                f.role = role;
+                facChron(f, `${facKindOf(f).icon} Сбилась ${facKindOf(f).word} «${f.name}» — ${role.toLowerCase()} держатся вместе.`);
+                return f;
+            }
+        }
+        // 4) фракция по интересам: когда кровной родни ещё нет (дети не выросли),
+        // а партия и артель уже сложились, община всё равно делится — по склонности.
+        // Без этого шага посёлок замирал: новых фракций не появлялось годами.
+        if (free.length >= 3) {
+            const axes = [
+                { key: 'courage', idea: 'order', name: 'Охранный' },
+                { key: 'curiosity', idea: 'progress', name: 'Искательский' },
+                { key: 'empathy', idea: 'faith', name: 'Милосердный' },
+                { key: 'ambition', idea: 'freedom', name: 'Вольный' }
+            ].sort((a, b) => {
+                const avg = (x) => free.reduce((s, p) => s + ((p.tr[x.key] ?? 0.5)), 0) / free.length;
+                return avg(b) - avg(a);
+            });
+            const ax = axes[0];
+            const crew = free.filter((p) => (p.tr[ax.key] ?? 0.5) > 0.48).slice(0, 5);
+            if (crew.length >= 3) {
+                const f = facCreate('faction', { members: crew, idea: ax.idea });
+                f.axis = ax.key;
+                facChron(f, `${facKindOf(f).icon} Сложилась ${facKindOf(f).word} «${f.name}» — ${ax.name.toLowerCase()} нрав объединил ${crew.length} чел.`);
+                return f;
+            }
+        }
+        return null;
+    }
+
+    // Фракция говорит в летописи не чаще раза в сезон — иначе лента тонет.
+    function facChron(f, text) {
+        if (!f) return;
+        if (sim.tickCount - (f._lastChron || -1e9) < SEASON_TICKS) return;
+        f._lastChron = sim.tickCount;
+        addChronicle(text);
+    }
+
+    // ---- раскол и роспуск ----
+    // Фракция распадается, если в ней осталось меньше двух взрослых или
+    // лояльность провалилась: тогда часть уходит в новую фракцию.
+    function facSplit(f) {
+        if (!f) return null;
+        const ms = facMembers(f);
+        if (ms.length < 4) return null;
+        // Уходим те, кому меньше всего по пути с остальными. Раньше порог был
+        // фиксированным (совместимость < 0.45), и сплочённая большая фракция
+        // при плохом настроении распадалась целиком вместо того, чтобы
+        // разделиться. Теперь откалывается самая слабая треть.
+        const scored = ms.map((p) => [p, facAffinity(f, p)]).sort((a, b) => a[1] - b[1]);
+        const take = Math.max(2, Math.floor(ms.length / 3));
+        const half = scored.slice(0, take).map((x) => x[0]);
+        if (half.length < 2) return null;
+        for (const p of half) facLeave(f, p, true);
+        const child = facCreate(f.kind === 'clan' ? 'group' : f.kind, {
+            members: half,
+            idea: f.idea === 'order' ? 'freedom' : 'order'
+        });
+        child.parentId = f.id;
+        f.loyalty = Math.max(20, f.loyalty - 15);
+        facChron(f, `💥 Раскол: от «${f.name}» отделились ${half.length} и создали «${child.name}».`);
+        for (const p of half) {
+            psyImpulse(p, 'anger', 10);
+            recordPersonCausalEvent(p, 8, `Раскол во фракции «${f.name}»`, f.name, 6.0);
+        }
+        return child;
+    }
+
+    function facDisband(f, reason) {
+        if (!f) return;
+        // чистим ссылки у всех, кто считает себя членом: держать их только в
+        // memberIds нельзя — список мог разойтись с полем человека
+        for (const p of sim.people) {
+            if (p.factionId !== f.id) continue;
+            p.factionId = null; p.faction = null;
+            if (reason) psyImpulse(p, 'sad', 8);
+        }
+        for (const p of facMembers(f)) {
+            p.factionId = null; p.faction = null;
+            if (reason) psyImpulse(p, 'sad', 8);
+        }
+        f.memberIds = [];
+        f.leaderId = null;
+        f.disbanded = sim.year;
+        f.disbandReason = reason || '';
+        sim.factions = sim.factions.filter((x) => x !== f);
+        if (sim.factionLog) sim.factionLog.unshift({ y: sim.year, t: `Распущена «${f.name}»${reason ? ': ' + reason : ''}`, f: null });
+    }
+
+    // ---- сердце системы: шаг фракционной жизни ----
+    // Вызывается из runTicks раз в ~120 тиков. Каждый шаг фракции «живут»:
+    // казна, довольство, вербовка, смена лидера, расколы.
+    function facTick() {
+        facInit();
+        // убираем мёртвых
+        const alive = new Set(sim.people.map((p) => p.id));
+        for (const f of sim.factions) {
+            const before = (f.memberIds || []).length;
+            f.memberIds = (f.memberIds || []).filter((id) => alive.has(id));
+            if (f.memberIds.length !== before && f.leaderId && !alive.has(f.leaderId)) facElectLeader(f);
+        }
+
+        for (const f of sim.factions.slice()) {
+            const ms = facMembers(f);
+            if (!ms.length) { facDisband(f, 'не осталось членов'); continue; }
+
+            // казна: взносы по достатку, траты на поддержку бедных
+            let dues = 0, spent = 0;
+            for (const p of ms) {
+                const pay = Math.min(1.2, (p.wealth || 0) * 0.02);
+                p.wealth = Math.max(0, (p.wealth || 0) - pay);
+                dues += pay;
+            }
+            const poor = ms.filter((p) => (p.wealth || 0) < 4);
+            for (const p of poor) {
+                const gift = Math.min(2, f.wealth * 0.15);
+                p.wealth = (p.wealth || 0) + gift; spent += gift;
+            }
+            f.wealth = Math.max(0, f.wealth + dues - spent);
+
+            // довольство фракции: сытость и безопасность её людей против
+            // положения в общине (коррупция и преступность бьют по всем)
+            const avgMorale = ms.reduce((a, p) => a + (p.morale || 50), 0) / ms.length;
+            const gripes = (sim.corruption || 0) * 0.25 + (sim.crimeIndex || 0) * 0.2;
+            const ideaFit = FACTION_IDEAS[f.idea] ? 1 : 0;
+            f.mood = clamp100(f.mood + (avgMorale - gripes - f.mood) * 0.25 + ideaFit * 0.2);
+            f.loyalty = clamp100(f.loyalty + (ms.length > 2 ? 0.4 : -1.2));
+
+            // вербовка: свободные взрослые с высокой совместимостью
+            const recruits = sim.people
+                .filter((p) => !p.factionId && isAdult(p) && p.tr && facAffinity(f, p) > 0.55)
+                .slice(0, 2);
+            for (const p of recruits) {
+                if (Math.random() < 0.35) {
+                    facJoin(f, p);
+                    recordPersonCausalEvent(p, 19, `Вступил(а) в «${f.name}»`, f.name, 5.5);
+                    psyLog(p, `Вступил(а) в ${facKindOf(f).word} «${f.name}»`);
+                }
+            }
+
+            // лидер меняется, если потерял вес
+            const leader = sim.people.find((p) => p.id === f.leaderId);
+            if (!leader || !isAdult(leader) || (leader.rep || 0) < 0.5) facElectLeader(f);
+
+            // расколы и распад
+            if (f.mood < 28 && ms.length >= 5 && Math.random() < 0.25) {
+                facSplit(f);
+            } else if ((f.mood < 12 && ms.length <= 2) || f.loyalty < 15) {
+                facDisband(f, f.mood < 12 ? 'люди разошлись' : 'потеряли веру');
+                addChronicle(`🚪 ${facKindOf(f).icon} ${facKindOf(f).label} «${f.name}» распалась.`);
+            }
+
+            // деньги и влияние: членство влияет на уважение в общине
+            for (const p of ms) {
+                if (p.id === f.leaderId) p.rep = Math.min(12, (p.rep || 0) + 0.01);
+            }
+        }
+
+        // новые фракции появляются, пока община растёт
+        const maxFacs = 1 + Math.floor(sim.people.length / 9) + Math.min(2, Math.floor(sim.year / 12));
+        if (sim.factions.length < maxFacs && Math.random() < 0.5) facTryForm();
+
+        // после мира снимаем ярлык «Нейтралы» с тех, у кого нет фракции —
+        // иначе он висит в карточке жителя годами
+        for (const p of sim.people) {
+            if (!p.factionId && p.faction === 'Нейтралы' && !sim.war?.active) p.faction = null;
+        }
+        // синхронизируем старый p.faction (по нему красятся нашивки и война)
+        // и подкладываем цвет фракции в FACTION_COL — иначе нашивка серая
+        if (typeof FACTION_COL !== 'undefined') {
+            for (const f of sim.factions) FACTION_COL[f.name] = f.color;
+            FACTION_COL['Нейтралы'] = '#8a8a8a';
+        }
+        for (const p of sim.people) {
+            if (p.factionId) {
+                const f = sim.factions.find((x) => x.id === p.factionId);
+                p.faction = f ? f.name : null;
+            }
+        }
+        for (const f of sim.factions) {
+            const before = (f.memberIds || []).length;
+            f._weight = facWeight(f);
+            if (before !== f._weightPrev) f._weightPrev = before;
+        }
+    }
+
+    // ---- война по фракциям ----
+    // Раньше toggleWarState делил людей по чётности индекса. Теперь, если
+    // фракции есть, воюют именно они: две самые крупные, остальные — нейтралы.
+    function facWarSides() {
+        facInit();
+        const live = sim.factions.filter((f) => f.memberIds.length >= 2)
+            .sort((a, b) => facWeight(b) - facWeight(a));
+        if (live.length < 2) return null;
+        return [live[0], live[1]];
+    }
+
+    function facAssignWar() {
+        const sides = facWarSides();
+        if (!sides) return false;
+        const [a, b] = sides;
+        for (const p of sim.people) {
+            if (a.memberIds.includes(p.id)) p.faction = a.name;
+            else if (b.memberIds.includes(p.id)) p.faction = b.name;
+            // члены третьих фракций не воюют и НЕ теряют своё имя: иначе их
+            // нашивка становилась серой, а в карточке писалось «Нейтралы»
+            else if (!p.factionId) p.faction = 'Нейтралы';
+        }
+        sim.war.factions = [a.name, b.name];
+        return true;
+    }
+
+    // Цвет нашивки для 3D: сначала фракция, иначе старый военный цвет.
+    // Прокрутить время для тестов и отладки: runTicks уважает паузу, поэтому
+    // на время прокрутки её снимаем, шагаем и возвращаем как было.
+    function facAdvance(ticks) {
+        const was = sim.paused;
+        sim.paused = false;
+        try {
+            const chunk = 2000;
+            for (let left = ticks; left > 0; left -= chunk) runTicks(Math.min(chunk, left));
+        } finally {
+            sim.paused = was;
+        }
+    }
+
+    function facColorOf(p) {
+        if (p && p.factionId && sim.factions) {
+            const f = sim.factions.find((x) => x.id === p.factionId);
+            if (f) return f.color;
+        }
+        return null;
+    }
+
     function emoMul(p) { const e = p.emo; return e ? 0.88 + 0.22 * (e.satis / 100) - 0.2 * (e.stress / 100) + 0.06 * (e.conf / 100) : 1; }
 
     // ---- цели ----
@@ -7095,6 +7576,7 @@ three/build/three.module.js:
                 if ((sim.tickCount + i) % 120 === 0) decayShortTermMemory(p);
                 if ((sim.tickCount + i) % 600 === 0) { decayLongTermMemory(p); memCheckTriggers(p); }
                 if ((sim.tickCount + i) % 60 === 0) psyTick(p, L);
+                if (sim.tickCount % 120 === 0 && i === 0) { try { facTick(); } catch (e) { console.error('фракции:', e); } }
                 if ((sim.tickCount + i) % 900 === 0 || !p.goals || !p.goals.length) psyPlan(p);
 
                 L.analysisEvery = 24;
@@ -11685,6 +12167,40 @@ three/build/three.module.js:
             ${rumor ? `<div class="text-slate-300">🗣️ Ходит слух: «${rumor.t}» (верят ${Object.keys(rumor.believes || {}).length})</div>` : ''}
         `;
     }
+    // Глиф вида фракции: эмодзи в этом рендере не грузятся (в HUD и кнопках
+    // тоже пустые квадраты), поэтому в панели — буквенные знаки с цветом.
+    function kindGlyph(kind) {
+        return { clan: 'К', party: 'П', group: 'Г', faction: 'Ф' }[kind] || '•';
+    }
+    function updateFacPanel() {
+        const el = document.getElementById('facBody');
+        if (!el) return;
+        facInit();
+        const alert = document.getElementById('facAlert');
+        const fs = sim.factions.slice().sort((a, b) => facWeight(b) - facWeight(a));
+        if (alert) alert.innerHTML = fs.length
+            ? `<b class="text-amber-200">${fs.length} ${fs.length === 1 ? 'группа' : 'группы'}</b>`
+            : '<b class="text-slate-400">пока тихо</b>';
+        if (!fs.length) {
+            setHtml(el, '<div>Община ещё не разделилась: нет ни кланов, ни партий. Живите дольше — появятся.</div>');
+            return;
+        }
+        const rows = fs.slice(0, 5).map((f, i) => {
+            const k = facKindOf(f);
+            const lead = sim.people.find((p) => p.id === f.leaderId);
+            const moodCol = f.mood > 60 ? 'text-emerald-200' : f.mood > 35 ? 'text-amber-200' : 'text-rose-200';
+            const moodIcon = f.mood > 60 ? '▲' : f.mood > 35 ? '●' : '▼';
+            const moodWord = f.mood > 60 ? 'довольны' : f.mood > 35 ? 'ровно' : 'ропщут';
+            return `<div class="border-t border-white/10 pt-0.5 ${i === 0 ? 'border-t-0 pt-0' : ''}">`
+                + `<div><span style="color:${f.color};font-weight:700">${kindGlyph(f.kind)}</span> <b>${f.name}</b>`
+                + ` <span class="text-slate-400">· ${f.memberIds.length} чел. · вес ${facWeight(f)}</span></div>`
+                + `<div class="text-slate-400">${lead ? 'вожак: ' + lead.name : 'без вожака'}`
+                + ` · <span class="${moodCol}">${moodIcon} ${moodWord} ${Math.round(f.mood)}</span>`
+                + ` · казна ${Math.round(f.wealth)}</div></div>`;
+        }).join('');
+        const neutral = sim.people.filter((p) => !p.factionId).length;
+        setHtml(el, rows + `<div class="text-slate-400">Вне фракций: ${neutral} из ${sim.people.length}</div>`);
+    }
     function updateWatPanel() {
         const el = document.getElementById('watBody');
         if (!el) return;
@@ -11724,12 +12240,18 @@ three/build/three.module.js:
         setText('hudDateEpoch', `Год ${sim.year} • ${SEASONS[sim.seasonIndex]} • ${epoch.name} • ${sim.weather}`);
         setText('hudPolitics', `🏛️ Строй: ${sim.politics}`);
         setText('hudEconomy', `⚖️ Экономика: ${sim.economy}`);
-        setText('hudParty', `🚩 Партия: ${sim.party}`);
+        setText('hudParty', (() => {
+            const fs = (sim.factions || []).filter(f => f.memberIds.length >= 2)
+                .sort((a, b) => facWeight(b) - facWeight(a));
+            const top = fs.find(f => f.kind === 'party') || fs[0];
+            return top ? `🚩 ${top.name} (${top.memberIds.length})` : `🚩 Фракций пока нет`;
+        })());
         setText('hudLaw', `🛡️ Крим.: ${Math.round(sim.crimeIndex)}% • Корр.: ${Math.round(sim.corruption)}%`);
         setText('hudWarWeapon', `${sim.war?.active ? '⚔️ ВОЙНА' : '🕊️ Мир'} • ${wSpec.tag} Ур.${wSpec.level}`);
         try { updateEconPanel(); } catch (_) {}
         try { renderAnimalCard(); } catch (_) {}
         try { updateSocPanel(); } catch (_) {}
+        try { updateFacPanel(); } catch (_) {}
         try { updateWatPanel(); } catch (_) {}
         setText('hudPopulationBadge', `${sim.people.length} жит.`);
         setText('economyEraBadge', `Эра ${econIdx}/${ECONOMIC_SYSTEMS.length}`);
@@ -12063,6 +12585,24 @@ three/build/three.module.js:
             updateAllUi();
         });
 
+        document.getElementById('actFormFaction')?.addEventListener('click', () => {
+            facInit();
+            const free = sim.people.filter((p) => isAdult(p) && !p.factionId && p.tr);
+            if (free.length < 2) {
+                addChronicle('🚩 Для новой фракции нужны хотя бы двое свободных взрослых.');
+                playSoftSound('event'); updateAllUi(); return;
+            }
+            // тот, кто затевает: самый влиятельный из свободных
+            free.sort((a, b) => (b.rep || 0) - (a.rep || 0));
+            const founder = free[0];
+            const kind = sim.factions.some((f) => f.kind === 'party') ? 'group' : 'party';
+            const crew = [founder, ...free.slice(1, 4)];
+            const f = facCreate(kind, { members: crew, idea: kind === 'party' ? 'order' : 'labor' });
+            for (const p of crew) recordPersonCausalEvent(p, 19, `Основал(а) «${f.name}»`, f.name, 7.0);
+            addChronicle(`${facKindOf(f).icon} ${founder.name} основал(а) ${facKindOf(f).word} «${f.name}» — ${crew.length} чел.`);
+            playSoftSound('event');
+            updateAllUi();
+        });
         document.getElementById('actDeclareWar')?.addEventListener('click', () => { toggleWarState(); updateAllUi(); });
         document.getElementById('actUpgradeWeapon')?.addEventListener('click', () => { upgradeWeaponTechnology('Ускоренная модернизация'); updateAllUi(); });
         document.getElementById('actGrowSettlement')?.addEventListener('click', () => {
@@ -14061,6 +14601,159 @@ window.__PAINTED_ANIMALS = {"deer_a": "data:image/png;base64,iVBORw0KGgoAAAANSUh
             home: '🏠', wander: '🚶', drink: '💧', fish: '🐟', swim: '🏊', share: '🤲', council: '🗣️',
             firefight: '🧯', rescue: '🚑', evacuate: '🏃', workday: '⛏️', festival: '🎉' };
 
+        // Сценки действий: эмодзи в headless-рендере и в APK без системного
+        // шрифта эмодзи не рисуются — вместо них фигуры. Ключ — код действия
+        // из ST (k), цвет — цвет состояния.
+        const BADGE_ACTION_SCENE = {
+            eat: 'bowl', forage: 'basket', hunt: 'bow', farm: 'wheat', chop: 'axe',
+            craft: 'hammer', tool: 'hammer', study: 'bulb', trade: 'coin', heal: 'cross',
+            patrol: 'shield', deliver: 'crate', play: 'ball', home: 'house', wander: 'steps',
+            drink: 'drop', fish: 'fish', swim: 'wave', share: 'hands', council: 'crowd',
+            firefight: 'flame', rescue: 'stretch', workday: 'pick', festival: 'flag'
+        };
+
+        function drawActionBadge(g, act, col) {
+            const cx = 32, cy = 33, R = 21;
+            // тот же белый кружок с цветным кольцом, что и у лиц
+            g.fillStyle = 'rgba(6,12,24,0.32)';
+            g.beginPath(); g.ellipse(cx + 1, cy + 2, R + 2, R + 2, 0, 0, 6.3); g.fill();
+            const gr = g.createRadialGradient(cx - 7, cy - 8, 2, cx, cy, R + 2);
+            gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.72, '#eef2f8'); gr.addColorStop(1, '#c9d2e0');
+            g.fillStyle = gr; g.beginPath(); g.arc(cx, cy, R, 0, 6.3); g.fill();
+            g.lineWidth = 3.0; g.strokeStyle = col; g.beginPath(); g.arc(cx, cy, R - 1, 0, 6.3); g.stroke();
+            const ink = '#243044';
+            g.save();
+            g.lineCap = 'round'; g.lineJoin = 'round';
+            g.strokeStyle = ink; g.fillStyle = ink; g.lineWidth = 2.4;
+            switch (BADGE_ACTION_SCENE[act]) {
+                case 'bowl':
+                    // миска: чаша с ободком + пар над ней (дуга читалась как улыбка)
+                    g.beginPath(); g.moveTo(cx - 11, cy - 2); g.lineTo(cx + 11, cy - 2);
+                    g.quadraticCurveTo(cx + 9, cy + 10, cx, cy + 10);
+                    g.quadraticCurveTo(cx - 9, cy + 10, cx - 11, cy - 2); g.closePath(); g.stroke();
+                    g.lineWidth = 1.6;
+                    for (let i = -1; i <= 1; i++) {
+                        g.beginPath(); g.moveTo(cx + i * 5, cy - 12);
+                        g.quadraticCurveTo(cx + i * 5 + 3, cy - 9, cx + i * 5, cy - 6); g.stroke();
+                    }
+                    break;
+                case 'basket':
+                    g.beginPath(); g.moveTo(cx - 10, cy - 2); g.lineTo(cx + 10, cy - 2); g.lineTo(cx + 7, cy + 9); g.lineTo(cx - 7, cy + 9); g.closePath(); g.stroke();
+                    g.lineWidth = 1.5;
+                    for (let i = -6; i <= 6; i += 4) { g.beginPath(); g.moveTo(cx + i, cy - 1); g.lineTo(cx + i, cy + 8); g.stroke(); }
+                    break;
+                case 'bow':
+                    g.beginPath(); g.arc(cx + 3, cy, 10, -0.62 * Math.PI, 0.62 * Math.PI); g.stroke();
+                    g.beginPath(); g.moveTo(cx + 8, cy - 9); g.lineTo(cx + 8, cy + 9); g.stroke();
+                    g.lineWidth = 2.0; g.beginPath(); g.moveTo(cx - 9, cy); g.lineTo(cx + 10, cy); g.stroke();
+                    break;
+                case 'wheat':
+                    g.beginPath(); g.moveTo(cx, cy + 10); g.lineTo(cx, cy - 9); g.stroke();
+                    for (let i = 0; i < 3; i++) {
+                        const yy = cy - 8 + i * 5;
+                        g.beginPath(); g.moveTo(cx, yy); g.lineTo(cx - 7, yy + 4); g.stroke();
+                        g.beginPath(); g.moveTo(cx, yy); g.lineTo(cx + 7, yy + 4); g.stroke();
+                    }
+                    break;
+                case 'axe':
+                    // топор: рукоять вниз-вправо и широкое лезвие-трапеция
+                    g.lineWidth = 3.0; g.beginPath(); g.moveTo(cx - 4, cy + 11); g.lineTo(cx + 6, cy - 10); g.stroke();
+                    g.beginPath(); g.moveTo(cx + 2, cy - 10); g.lineTo(cx + 12, cy - 6);
+                    g.quadraticCurveTo(cx + 6, cy + 2, cx + 1, cy - 2); g.closePath(); g.fill();
+                    break;
+                case 'hammer':
+                    g.beginPath(); g.moveTo(cx - 5, cy + 10); g.lineTo(cx + 4, cy - 5); g.stroke();
+                    g.fillRect(cx + 0, cy - 12, 12, 7);
+                    break;
+                case 'bulb':
+                    g.beginPath(); g.arc(cx, cy - 2, 8, Math.PI, 0); g.stroke();
+                    g.beginPath(); g.moveTo(cx - 8, cy - 2); g.lineTo(cx - 6, cy + 5); g.lineTo(cx + 6, cy + 5); g.lineTo(cx + 8, cy - 2); g.stroke();
+                    g.fillRect(cx - 4, cy + 7, 8, 3);
+                    break;
+                case 'coin':
+                    g.beginPath(); g.arc(cx, cy, 9, 0, 6.3); g.stroke();
+                    g.lineWidth = 2.0; g.beginPath(); g.arc(cx, cy, 4, 0, 6.3); g.stroke();
+                    break;
+                case 'cross':
+                    g.fillRect(cx - 3.2, cy - 10, 6.4, 20); g.fillRect(cx - 10, cy - 3.2, 20, 6.4);
+                    break;
+                case 'shield':
+                    g.beginPath(); g.moveTo(cx, cy - 10); g.lineTo(cx + 9, cy - 6); g.lineTo(cx + 7, cy + 4); g.lineTo(cx, cy + 10); g.lineTo(cx - 7, cy + 4); g.lineTo(cx - 9, cy - 6); g.closePath(); g.stroke();
+                    break;
+                case 'crate':
+                    g.strokeRect(cx - 9, cy - 8, 18, 16);
+                    g.beginPath(); g.moveTo(cx - 9, cy - 8); g.lineTo(cx + 9, cy + 8); g.moveTo(cx + 9, cy - 8); g.lineTo(cx - 9, cy + 8); g.stroke();
+                    break;
+                case 'ball':
+                    g.beginPath(); g.arc(cx, cy, 9, 0, 6.3); g.stroke();
+                    g.beginPath(); g.arc(cx, cy, 9, -0.5, 0.5); g.stroke();
+                    g.beginPath(); g.moveTo(cx - 9, cy + 1); g.quadraticCurveTo(cx, cy - 3, cx + 9, cy + 1); g.stroke();
+                    break;
+                case 'house':
+                    g.beginPath(); g.moveTo(cx - 10, cy - 1); g.lineTo(cx, cy - 10); g.lineTo(cx + 10, cy - 1); g.stroke();
+                    g.strokeRect(cx - 7, cy - 1, 14, 10);
+                    break;
+                case 'steps':
+                    // шагающий человечек: голова, туловище, две ноги в шаге
+                    // (две стрелки вверх читались как «11»)
+                    g.beginPath(); g.arc(cx, cy - 7, 3.6, 0, 6.3); g.fill();
+                    g.lineWidth = 2.6;
+                    g.beginPath(); g.moveTo(cx, cy - 3); g.lineTo(cx, cy + 4); g.stroke();
+                    g.beginPath(); g.moveTo(cx, cy + 4); g.lineTo(cx - 6, cy + 11); g.moveTo(cx, cy + 4); g.lineTo(cx + 6, cy + 10); g.stroke();
+                    g.beginPath(); g.moveTo(cx, cy - 1); g.lineTo(cx - 7, cy + 3); g.moveTo(cx, cy - 1); g.lineTo(cx + 7, cy - 4); g.stroke();
+                    break;
+                case 'drop':
+                    g.beginPath(); g.moveTo(cx, cy - 10); g.quadraticCurveTo(cx + 9, cy + 1, cx, cy + 9); g.quadraticCurveTo(cx - 9, cy + 1, cx, cy - 10); g.fill();
+                    break;
+                case 'fish':
+                    g.beginPath(); g.ellipse(cx - 1, cy, 9, 6, 0, 0, 6.3); g.stroke();
+                    g.beginPath(); g.moveTo(cx + 7, cy); g.lineTo(cx + 12, cy - 5); g.lineTo(cx + 12, cy + 5); g.closePath(); g.fill();
+                    break;
+                case 'wave':
+                    g.lineWidth = 2.6;
+                    for (let i = -1; i <= 1; i++) {
+                        g.beginPath(); g.moveTo(cx - 10, cy + i * 7);
+                        g.quadraticCurveTo(cx - 5, cy + i * 7 - 5, cx, cy + i * 7);
+                        g.quadraticCurveTo(cx + 5, cy + i * 7 + 5, cx + 10, cy + i * 7); g.stroke();
+                    }
+                    break;
+                case 'hands':
+                    g.beginPath(); g.arc(cx - 6, cy - 4, 4, 0, 6.3); g.stroke();
+                    g.beginPath(); g.arc(cx + 6, cy - 4, 4, 0, 6.3); g.stroke();
+                    g.lineWidth = 2.0; g.beginPath(); g.moveTo(cx - 6, cy); g.lineTo(cx - 6, cy + 8); g.moveTo(cx + 6, cy); g.lineTo(cx + 6, cy + 8); g.stroke();
+                    break;
+                case 'crowd':
+                    for (const [dx, dy, r] of [[-7, -3, 4], [7, -3, 4], [0, 6, 4.5]]) { g.beginPath(); g.arc(cx + dx, cy + dy, r, 0, 6.3); g.stroke(); }
+                    break;
+                case 'flame':
+                    g.fillStyle = '#e5484d';
+                    g.beginPath(); g.moveTo(cx, cy - 11);
+                    g.quadraticCurveTo(cx + 10, cy, cx + 3, cy + 9);
+                    g.quadraticCurveTo(cx - 4, cy + 12, cx - 5, cy + 3);
+                    g.quadraticCurveTo(cx - 5, cy - 2, cx, cy - 11); g.fill();
+                    break;
+                case 'stretch':
+                    g.strokeRect(cx - 10, cy - 3, 20, 8);
+                    g.beginPath(); g.moveTo(cx - 13, cy + 1); g.lineTo(cx - 10, cy + 1); g.moveTo(cx + 10, cy + 1); g.lineTo(cx + 13, cy + 1); g.stroke();
+                    break;
+                case 'pick':
+                    g.beginPath(); g.moveTo(cx - 6, cy + 10); g.quadraticCurveTo(cx + 2, cy - 4, cx + 9, cy - 9); g.stroke();
+                    g.lineWidth = 2.0; g.beginPath(); g.moveTo(cx + 3, cy - 9); g.lineTo(cx + 12, cy - 4); g.stroke();
+                    break;
+                case 'flag':
+                    // флаг: древко и полотнище с волной (треугольник читался как «11»)
+                    g.lineWidth = 3.0; g.beginPath(); g.moveTo(cx - 9, cy + 12); g.lineTo(cx - 9, cy - 11); g.stroke();
+                    g.beginPath(); g.moveTo(cx - 9, cy - 10);
+                    g.quadraticCurveTo(cx, cy - 14, cx + 10, cy - 8);
+                    g.lineTo(cx + 10, cy + 1);
+                    g.quadraticCurveTo(cx, cy - 2, cx - 9, cy + 2); g.closePath(); g.fill();
+                    break;
+                default:
+                    g.beginPath(); g.arc(cx, cy, 7, 0, 6.3); g.stroke();
+            }
+            g.restore();
+        }
+
         function drawBadgeFace(g, kind, col) {
             const cx = 32, cy = 33, R = 22;
             // тень и полусфера
@@ -14165,7 +14858,13 @@ window.__PAINTED_ANIMALS = {"deer_a": "data:image/png;base64,iVBORw0KGgoAAAANSUh
             const style = BADGE_STYLE[k];
             const st = (typeof ST !== 'undefined' && ST[k]) || null;
             const col = (style && style.c) || (st && st.c) || '#64748b';
-            if (style && style.face && style.face !== 'emoji') {
+            // Эмодзи в этом рендере не грузятся (нет шрифта эмодзи), и все
+            // действия получали одинаковую «пустую» рожицу. Теперь для каждого
+            // действия рисуем фигурами своё: глиф-сценка + цвет кольца.
+            const act = (st && st.k) || k;
+            if (BADGE_ACTION_SCENE[act]) {
+                drawActionBadge(g, act, col);
+            } else if (style && style.face && style.face !== 'emoji') {
                 drawBadgeFace(g, style.face, col);
             } else {
                 // «что делает» — эмодзи в белом кружке с цветным кольцом
@@ -14220,13 +14919,40 @@ window.__PAINTED_ANIMALS = {"deer_a": "data:image/png;base64,iVBORw0KGgoAAAANSUh
                 const bob = Math.sin(sim.tickCount * 0.07 + (p.id.charCodeAt(2) || 7)) * 2.4;
                 // Угловой размер постоянный: на общем плане значок не превращается в точку
                 const camDist = 760 / Math.pow(clamp(sim.camera.zoom, 0.22, 5), 0.9);
-                // размер: заметно меньше, иначе на плане посёлка значки слипаются
-                const sc = Math.max(13, 0.042 * camDist);
-                rec.sp.position.set(ex, ey + 1.5 + lift * 1.5 + H + sc * 0.62 + bob, ez);
+                // Размер значка в МИРОВЫХ единицах. Считаем экранный размер:
+                // проекция даёт px = sc * viewportH / (2 * dist * tan(fov/2)).
+                // Раньше было 0.042*camDist: на общем плане (zoom 0.42, dist 1700)
+                // значок получался 44 px при доме 30 px — лица залепляли посёлок.
+                // Теперь цель — ~13 px, но не крупнее дома.
+                const viewH = V.renderer ? V.renderer.domElement.clientHeight || 900 : 900;
+                const zoomNow = clamp(sim.camera.zoom, 0.22, 5);
+                // вблизи лица должны читаться, на общем плане — не залеплять посёлок;
+                // в большой толпе чуть мельче, иначе значки сливаются
+                const pxBase = zoomNow > 1.15 ? 18 : 13;
+                const pxTarget = pxBase * (1 + Math.min(1, Math.max(0, (sim.people.length - 30) / 60)) * 0.25);
+                const worldPerPx = (2 * camDist * Math.tan(23 * Math.PI / 180)) / viewH;
+                let sc = Math.min(pxTarget * worldPerPx, H * 1.25);
+                // На общем плане при 50+ жителях значки всё равно залепляли
+                // весь посёлок (сплошные белые кружки). Даём им разъехаться в
+                // стороны: у каждого жителя своё направление, величина — от id.
+                // Смещение экранное, поэтому не ломает привязку к голове.
+                const spread = Math.min(1, Math.max(0, (sim.people.length - 24) / 60)) * 0.55;
+                let offX = 0, offZ = 0;
+                if (spread > 0.01) {
+                    const h = hash2(p.id.charCodeAt(1) || 1, p.id.charCodeAt(2) || 2);
+                    const ang = h * Math.PI * 2;
+                    offX = Math.cos(ang) * sc * spread;
+                    offZ = Math.sin(ang) * sc * spread;
+                }
+                rec.sp.position.set(ex + offX, ey + 1.5 + lift * 1.5 + H + sc * 0.62 + bob, ez + offZ);
                 const st = (typeof ST !== 'undefined' && ST[k]) || null;
                 const pulse = st && st.pulse ? 1 + 0.08 * Math.sin(sim.tickCount * 0.22) : 1;
-                rec.sp.scale.set(sc * pulse, sc * pulse, 1);
+                // вблизи значок крупнее, но при большой толпе мельче — чтобы не слипались
+                const crowd = 1 / (1 + Math.max(0, sim.people.length - 30) * 0.006);
+                rec.sp.scale.set(sc * pulse * crowd, sc * pulse * crowd, 1);
                 rec.sp.visible = true;
+                // альфа: у края кадра и в глубине значки тише, чтобы не рябило
+                rec.sp.material.opacity = 1;
                 seen.add(p.id);
             }
             for (const [id, rec] of V.badges) {

@@ -1276,6 +1276,159 @@
             home: '🏠', wander: '🚶', drink: '💧', fish: '🐟', swim: '🏊', share: '🤲', council: '🗣️',
             firefight: '🧯', rescue: '🚑', evacuate: '🏃', workday: '⛏️', festival: '🎉' };
 
+        // Сценки действий: эмодзи в headless-рендере и в APK без системного
+        // шрифта эмодзи не рисуются — вместо них фигуры. Ключ — код действия
+        // из ST (k), цвет — цвет состояния.
+        const BADGE_ACTION_SCENE = {
+            eat: 'bowl', forage: 'basket', hunt: 'bow', farm: 'wheat', chop: 'axe',
+            craft: 'hammer', tool: 'hammer', study: 'bulb', trade: 'coin', heal: 'cross',
+            patrol: 'shield', deliver: 'crate', play: 'ball', home: 'house', wander: 'steps',
+            drink: 'drop', fish: 'fish', swim: 'wave', share: 'hands', council: 'crowd',
+            firefight: 'flame', rescue: 'stretch', workday: 'pick', festival: 'flag'
+        };
+
+        function drawActionBadge(g, act, col) {
+            const cx = 32, cy = 33, R = 21;
+            // тот же белый кружок с цветным кольцом, что и у лиц
+            g.fillStyle = 'rgba(6,12,24,0.32)';
+            g.beginPath(); g.ellipse(cx + 1, cy + 2, R + 2, R + 2, 0, 0, 6.3); g.fill();
+            const gr = g.createRadialGradient(cx - 7, cy - 8, 2, cx, cy, R + 2);
+            gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.72, '#eef2f8'); gr.addColorStop(1, '#c9d2e0');
+            g.fillStyle = gr; g.beginPath(); g.arc(cx, cy, R, 0, 6.3); g.fill();
+            g.lineWidth = 3.0; g.strokeStyle = col; g.beginPath(); g.arc(cx, cy, R - 1, 0, 6.3); g.stroke();
+            const ink = '#243044';
+            g.save();
+            g.lineCap = 'round'; g.lineJoin = 'round';
+            g.strokeStyle = ink; g.fillStyle = ink; g.lineWidth = 2.4;
+            switch (BADGE_ACTION_SCENE[act]) {
+                case 'bowl':
+                    // миска: чаша с ободком + пар над ней (дуга читалась как улыбка)
+                    g.beginPath(); g.moveTo(cx - 11, cy - 2); g.lineTo(cx + 11, cy - 2);
+                    g.quadraticCurveTo(cx + 9, cy + 10, cx, cy + 10);
+                    g.quadraticCurveTo(cx - 9, cy + 10, cx - 11, cy - 2); g.closePath(); g.stroke();
+                    g.lineWidth = 1.6;
+                    for (let i = -1; i <= 1; i++) {
+                        g.beginPath(); g.moveTo(cx + i * 5, cy - 12);
+                        g.quadraticCurveTo(cx + i * 5 + 3, cy - 9, cx + i * 5, cy - 6); g.stroke();
+                    }
+                    break;
+                case 'basket':
+                    g.beginPath(); g.moveTo(cx - 10, cy - 2); g.lineTo(cx + 10, cy - 2); g.lineTo(cx + 7, cy + 9); g.lineTo(cx - 7, cy + 9); g.closePath(); g.stroke();
+                    g.lineWidth = 1.5;
+                    for (let i = -6; i <= 6; i += 4) { g.beginPath(); g.moveTo(cx + i, cy - 1); g.lineTo(cx + i, cy + 8); g.stroke(); }
+                    break;
+                case 'bow':
+                    g.beginPath(); g.arc(cx + 3, cy, 10, -0.62 * Math.PI, 0.62 * Math.PI); g.stroke();
+                    g.beginPath(); g.moveTo(cx + 8, cy - 9); g.lineTo(cx + 8, cy + 9); g.stroke();
+                    g.lineWidth = 2.0; g.beginPath(); g.moveTo(cx - 9, cy); g.lineTo(cx + 10, cy); g.stroke();
+                    break;
+                case 'wheat':
+                    g.beginPath(); g.moveTo(cx, cy + 10); g.lineTo(cx, cy - 9); g.stroke();
+                    for (let i = 0; i < 3; i++) {
+                        const yy = cy - 8 + i * 5;
+                        g.beginPath(); g.moveTo(cx, yy); g.lineTo(cx - 7, yy + 4); g.stroke();
+                        g.beginPath(); g.moveTo(cx, yy); g.lineTo(cx + 7, yy + 4); g.stroke();
+                    }
+                    break;
+                case 'axe':
+                    // топор: рукоять вниз-вправо и широкое лезвие-трапеция
+                    g.lineWidth = 3.0; g.beginPath(); g.moveTo(cx - 4, cy + 11); g.lineTo(cx + 6, cy - 10); g.stroke();
+                    g.beginPath(); g.moveTo(cx + 2, cy - 10); g.lineTo(cx + 12, cy - 6);
+                    g.quadraticCurveTo(cx + 6, cy + 2, cx + 1, cy - 2); g.closePath(); g.fill();
+                    break;
+                case 'hammer':
+                    g.beginPath(); g.moveTo(cx - 5, cy + 10); g.lineTo(cx + 4, cy - 5); g.stroke();
+                    g.fillRect(cx + 0, cy - 12, 12, 7);
+                    break;
+                case 'bulb':
+                    g.beginPath(); g.arc(cx, cy - 2, 8, Math.PI, 0); g.stroke();
+                    g.beginPath(); g.moveTo(cx - 8, cy - 2); g.lineTo(cx - 6, cy + 5); g.lineTo(cx + 6, cy + 5); g.lineTo(cx + 8, cy - 2); g.stroke();
+                    g.fillRect(cx - 4, cy + 7, 8, 3);
+                    break;
+                case 'coin':
+                    g.beginPath(); g.arc(cx, cy, 9, 0, 6.3); g.stroke();
+                    g.lineWidth = 2.0; g.beginPath(); g.arc(cx, cy, 4, 0, 6.3); g.stroke();
+                    break;
+                case 'cross':
+                    g.fillRect(cx - 3.2, cy - 10, 6.4, 20); g.fillRect(cx - 10, cy - 3.2, 20, 6.4);
+                    break;
+                case 'shield':
+                    g.beginPath(); g.moveTo(cx, cy - 10); g.lineTo(cx + 9, cy - 6); g.lineTo(cx + 7, cy + 4); g.lineTo(cx, cy + 10); g.lineTo(cx - 7, cy + 4); g.lineTo(cx - 9, cy - 6); g.closePath(); g.stroke();
+                    break;
+                case 'crate':
+                    g.strokeRect(cx - 9, cy - 8, 18, 16);
+                    g.beginPath(); g.moveTo(cx - 9, cy - 8); g.lineTo(cx + 9, cy + 8); g.moveTo(cx + 9, cy - 8); g.lineTo(cx - 9, cy + 8); g.stroke();
+                    break;
+                case 'ball':
+                    g.beginPath(); g.arc(cx, cy, 9, 0, 6.3); g.stroke();
+                    g.beginPath(); g.arc(cx, cy, 9, -0.5, 0.5); g.stroke();
+                    g.beginPath(); g.moveTo(cx - 9, cy + 1); g.quadraticCurveTo(cx, cy - 3, cx + 9, cy + 1); g.stroke();
+                    break;
+                case 'house':
+                    g.beginPath(); g.moveTo(cx - 10, cy - 1); g.lineTo(cx, cy - 10); g.lineTo(cx + 10, cy - 1); g.stroke();
+                    g.strokeRect(cx - 7, cy - 1, 14, 10);
+                    break;
+                case 'steps':
+                    // шагающий человечек: голова, туловище, две ноги в шаге
+                    // (две стрелки вверх читались как «11»)
+                    g.beginPath(); g.arc(cx, cy - 7, 3.6, 0, 6.3); g.fill();
+                    g.lineWidth = 2.6;
+                    g.beginPath(); g.moveTo(cx, cy - 3); g.lineTo(cx, cy + 4); g.stroke();
+                    g.beginPath(); g.moveTo(cx, cy + 4); g.lineTo(cx - 6, cy + 11); g.moveTo(cx, cy + 4); g.lineTo(cx + 6, cy + 10); g.stroke();
+                    g.beginPath(); g.moveTo(cx, cy - 1); g.lineTo(cx - 7, cy + 3); g.moveTo(cx, cy - 1); g.lineTo(cx + 7, cy - 4); g.stroke();
+                    break;
+                case 'drop':
+                    g.beginPath(); g.moveTo(cx, cy - 10); g.quadraticCurveTo(cx + 9, cy + 1, cx, cy + 9); g.quadraticCurveTo(cx - 9, cy + 1, cx, cy - 10); g.fill();
+                    break;
+                case 'fish':
+                    g.beginPath(); g.ellipse(cx - 1, cy, 9, 6, 0, 0, 6.3); g.stroke();
+                    g.beginPath(); g.moveTo(cx + 7, cy); g.lineTo(cx + 12, cy - 5); g.lineTo(cx + 12, cy + 5); g.closePath(); g.fill();
+                    break;
+                case 'wave':
+                    g.lineWidth = 2.6;
+                    for (let i = -1; i <= 1; i++) {
+                        g.beginPath(); g.moveTo(cx - 10, cy + i * 7);
+                        g.quadraticCurveTo(cx - 5, cy + i * 7 - 5, cx, cy + i * 7);
+                        g.quadraticCurveTo(cx + 5, cy + i * 7 + 5, cx + 10, cy + i * 7); g.stroke();
+                    }
+                    break;
+                case 'hands':
+                    g.beginPath(); g.arc(cx - 6, cy - 4, 4, 0, 6.3); g.stroke();
+                    g.beginPath(); g.arc(cx + 6, cy - 4, 4, 0, 6.3); g.stroke();
+                    g.lineWidth = 2.0; g.beginPath(); g.moveTo(cx - 6, cy); g.lineTo(cx - 6, cy + 8); g.moveTo(cx + 6, cy); g.lineTo(cx + 6, cy + 8); g.stroke();
+                    break;
+                case 'crowd':
+                    for (const [dx, dy, r] of [[-7, -3, 4], [7, -3, 4], [0, 6, 4.5]]) { g.beginPath(); g.arc(cx + dx, cy + dy, r, 0, 6.3); g.stroke(); }
+                    break;
+                case 'flame':
+                    g.fillStyle = '#e5484d';
+                    g.beginPath(); g.moveTo(cx, cy - 11);
+                    g.quadraticCurveTo(cx + 10, cy, cx + 3, cy + 9);
+                    g.quadraticCurveTo(cx - 4, cy + 12, cx - 5, cy + 3);
+                    g.quadraticCurveTo(cx - 5, cy - 2, cx, cy - 11); g.fill();
+                    break;
+                case 'stretch':
+                    g.strokeRect(cx - 10, cy - 3, 20, 8);
+                    g.beginPath(); g.moveTo(cx - 13, cy + 1); g.lineTo(cx - 10, cy + 1); g.moveTo(cx + 10, cy + 1); g.lineTo(cx + 13, cy + 1); g.stroke();
+                    break;
+                case 'pick':
+                    g.beginPath(); g.moveTo(cx - 6, cy + 10); g.quadraticCurveTo(cx + 2, cy - 4, cx + 9, cy - 9); g.stroke();
+                    g.lineWidth = 2.0; g.beginPath(); g.moveTo(cx + 3, cy - 9); g.lineTo(cx + 12, cy - 4); g.stroke();
+                    break;
+                case 'flag':
+                    // флаг: древко и полотнище с волной (треугольник читался как «11»)
+                    g.lineWidth = 3.0; g.beginPath(); g.moveTo(cx - 9, cy + 12); g.lineTo(cx - 9, cy - 11); g.stroke();
+                    g.beginPath(); g.moveTo(cx - 9, cy - 10);
+                    g.quadraticCurveTo(cx, cy - 14, cx + 10, cy - 8);
+                    g.lineTo(cx + 10, cy + 1);
+                    g.quadraticCurveTo(cx, cy - 2, cx - 9, cy + 2); g.closePath(); g.fill();
+                    break;
+                default:
+                    g.beginPath(); g.arc(cx, cy, 7, 0, 6.3); g.stroke();
+            }
+            g.restore();
+        }
+
         function drawBadgeFace(g, kind, col) {
             const cx = 32, cy = 33, R = 22;
             // тень и полусфера
@@ -1380,7 +1533,13 @@
             const style = BADGE_STYLE[k];
             const st = (typeof ST !== 'undefined' && ST[k]) || null;
             const col = (style && style.c) || (st && st.c) || '#64748b';
-            if (style && style.face && style.face !== 'emoji') {
+            // Эмодзи в этом рендере не грузятся (нет шрифта эмодзи), и все
+            // действия получали одинаковую «пустую» рожицу. Теперь для каждого
+            // действия рисуем фигурами своё: глиф-сценка + цвет кольца.
+            const act = (st && st.k) || k;
+            if (BADGE_ACTION_SCENE[act]) {
+                drawActionBadge(g, act, col);
+            } else if (style && style.face && style.face !== 'emoji') {
                 drawBadgeFace(g, style.face, col);
             } else {
                 // «что делает» — эмодзи в белом кружке с цветным кольцом
@@ -1435,13 +1594,40 @@
                 const bob = Math.sin(sim.tickCount * 0.07 + (p.id.charCodeAt(2) || 7)) * 2.4;
                 // Угловой размер постоянный: на общем плане значок не превращается в точку
                 const camDist = 760 / Math.pow(clamp(sim.camera.zoom, 0.22, 5), 0.9);
-                // размер: заметно меньше, иначе на плане посёлка значки слипаются
-                const sc = Math.max(13, 0.042 * camDist);
-                rec.sp.position.set(ex, ey + 1.5 + lift * 1.5 + H + sc * 0.62 + bob, ez);
+                // Размер значка в МИРОВЫХ единицах. Считаем экранный размер:
+                // проекция даёт px = sc * viewportH / (2 * dist * tan(fov/2)).
+                // Раньше было 0.042*camDist: на общем плане (zoom 0.42, dist 1700)
+                // значок получался 44 px при доме 30 px — лица залепляли посёлок.
+                // Теперь цель — ~13 px, но не крупнее дома.
+                const viewH = V.renderer ? V.renderer.domElement.clientHeight || 900 : 900;
+                const zoomNow = clamp(sim.camera.zoom, 0.22, 5);
+                // вблизи лица должны читаться, на общем плане — не залеплять посёлок;
+                // в большой толпе чуть мельче, иначе значки сливаются
+                const pxBase = zoomNow > 1.15 ? 18 : 13;
+                const pxTarget = pxBase * (1 + Math.min(1, Math.max(0, (sim.people.length - 30) / 60)) * 0.25);
+                const worldPerPx = (2 * camDist * Math.tan(23 * Math.PI / 180)) / viewH;
+                let sc = Math.min(pxTarget * worldPerPx, H * 1.25);
+                // На общем плане при 50+ жителях значки всё равно залепляли
+                // весь посёлок (сплошные белые кружки). Даём им разъехаться в
+                // стороны: у каждого жителя своё направление, величина — от id.
+                // Смещение экранное, поэтому не ломает привязку к голове.
+                const spread = Math.min(1, Math.max(0, (sim.people.length - 24) / 60)) * 0.55;
+                let offX = 0, offZ = 0;
+                if (spread > 0.01) {
+                    const h = hash2(p.id.charCodeAt(1) || 1, p.id.charCodeAt(2) || 2);
+                    const ang = h * Math.PI * 2;
+                    offX = Math.cos(ang) * sc * spread;
+                    offZ = Math.sin(ang) * sc * spread;
+                }
+                rec.sp.position.set(ex + offX, ey + 1.5 + lift * 1.5 + H + sc * 0.62 + bob, ez + offZ);
                 const st = (typeof ST !== 'undefined' && ST[k]) || null;
                 const pulse = st && st.pulse ? 1 + 0.08 * Math.sin(sim.tickCount * 0.22) : 1;
-                rec.sp.scale.set(sc * pulse, sc * pulse, 1);
+                // вблизи значок крупнее, но при большой толпе мельче — чтобы не слипались
+                const crowd = 1 / (1 + Math.max(0, sim.people.length - 30) * 0.006);
+                rec.sp.scale.set(sc * pulse * crowd, sc * pulse * crowd, 1);
                 rec.sp.visible = true;
+                // альфа: у края кадра и в глубине значки тише, чтобы не рябило
+                rec.sp.material.opacity = 1;
                 seen.add(p.id);
             }
             for (const [id, rec] of V.badges) {

@@ -111,11 +111,28 @@ def step_stubs():
     print("  ", (r.stdout or r.stderr).strip() or "версия не ответила")
 
 
+def pw_revisions():
+    """Ревизии браузеров берём из browsers.json самого пакета playwright.
+
+    Захардкоженные номера отстают при каждом `pip install playwright` (1255 → 1259),
+    и симлинки оказываются в каталогах, которые Playwright уже не ищет.
+    """
+    import json
+    import playwright as _pw
+    path = os.path.join(os.path.dirname(_pw.__file__), "driver", "package", "browsers.json")
+    with open(path) as f:
+        data = json.load(f)
+    return {b["name"]: b["revision"] for b in data["browsers"]}
+
+
 def step_playwright_paths():
     print("[4/5] каталоги браузера в кэше Playwright (симлинки)")
+    rev = pw_revisions()
+    print("   ревизии из browsers.json:", rev.get("chromium"), rev.get("chromium-headless-shell"))
     for rev_dir, sub, exe in (
-        ("chromium-1255", "chrome-linux64", "chrome"),
-        ("chromium_headless_shell-1255", "chrome-headless-shell-linux64", "chrome-headless-shell"),
+        (f"chromium-{rev['chromium']}", "chrome-linux64", "chrome"),
+        (f"chromium_headless_shell-{rev['chromium-headless-shell']}",
+         "chrome-headless-shell-linux64", "chrome-headless-shell"),
     ):
         d = os.path.join(PW, rev_dir, sub)
         os.makedirs(d, exist_ok=True)

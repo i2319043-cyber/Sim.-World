@@ -148,6 +148,150 @@ sub("css", "</head>", css)
 sub("vignette", '<canvas id="worldCanvas"></canvas>', '<canvas id="worldCanvas"></canvas>\n    <div id="vignette3d"></div>\n    <div id="flash3d"></div>')
 sub("splashArt", '<canvas id="splashCanvas"></canvas>', '<canvas id="splashCanvas"></canvas>\n        <div id="splashArt"></div>')
 
+# ---------- 3b) ФРАКЦИИ, ПАРТИИ, ГРУППЫ, КЛАНЫ ----------
+# Вставляем сразу после psyTick: там уже есть все вспомогательные функции
+# (relGet, isRelative, psyImpulse, recordPersonCausalEvent), на которые
+# опирается система.
+FACTIONS = io.open(os.path.join(os.path.dirname(__file__), "factions.js"), encoding="utf-8").read()
+sub("factions-def", "    function emoMul(p) {", FACTIONS + "    function emoMul(p) {")
+
+# панель фракций: рядом с «Фокусом на жителе», в ПРАВОМ лотке.
+# Вставка по тексту «Вода и рельеф» попадала в левый лоток — там тоже есть
+# блок с таким заголовком, и панель фракций оказывалась не на своём месте.
+# Поэтому якорь — уникальная шапка правого лотка.
+sub("factions-ui",
+    '        <div class="glass-panel p-3 space-y-2">\n'
+    '            <div class="flex items-center justify-between border-b border-white/15 pb-1.5">\n'
+    '                <span class="font-bold text-sky-300">🧭 Фокус на жителе</span>',
+    '        <div class="rounded-xl bg-slate-900/40 border border-white/10 p-2 space-y-1 text-[11px]">\n'
+    '            <div class="flex items-center justify-between">\n'
+    '                <span class="font-semibold text-amber-200">🚩 Фракции и кланы</span>\n'
+    '                <span id="facAlert" class="text-[10px] text-slate-400"></span>\n'
+    '            </div>\n'
+    '            <div id="facBody" class="text-slate-200 space-y-0.5">Община ещё не разделилась на группы.</div>\n'
+    '        </div>\n'
+    '        <div class="glass-panel p-3 space-y-2">\n'
+    '            <div class="flex items-center justify-between border-b border-white/15 pb-1.5">\n'
+    '                <span class="font-bold text-sky-300">🧭 Фокус на жителе</span>')
+
+# кнопка «создать фракцию» в панели Творца
+sub("factions-btn",
+    '                <button id="actGrowSettlement" type="button" class="glass-btn py-1 px-2 text-[11px] text-left col-span-2">🏙️ Развитие поселения / города</button>',
+    '                <button id="actGrowSettlement" type="button" class="glass-btn py-1 px-2 text-[11px] text-left col-span-2">🏙️ Развитие поселения / города</button>\n'
+    '                <button id="actFormFaction" type="button" class="glass-btn py-1 px-2 text-[11px] text-left">🚩 Новая фракция</button>')
+
+# ---------- 3c) тик фракций в общем цикле симуляции ----------
+# Раз в 120 тиков (≈4 раза в игровой день). Ставим рядом с psyTick, чтобы
+# фракции жили на той же частоте, что и настроение людей.
+sub("factions-tick",
+    "                if ((sim.tickCount + i) % 60 === 0) psyTick(p, L);",
+    "                if ((sim.tickCount + i) % 60 === 0) psyTick(p, L);\n"
+    "                if (sim.tickCount % 120 === 0 && i === 0) { try { facTick(); } catch (e) { console.error('фракции:', e); } }")
+
+# ---------- 3c2) цвет нашивки: фракция важнее старой военной метки ----------
+# В 3D и 2D нашивка красится по FACTION_COL[p.faction], где ключи — только
+# «Союз Севера»/«Лига Юга». С новыми фракциями все нашивки становились
+# серыми (#8a8a8a). Добавляем живые имена фракций в таблицу цветов.
+sub("factions-color-sync",
+    "        // синхронизируем старый p.faction (по нему красятся нашивки и война)",
+    "        // синхронизируем старый p.faction (по нему красятся нашивки и война)\n"
+    "        // и подкладываем цвет фракции в FACTION_COL — иначе нашивка серая\n"
+    "        if (typeof FACTION_COL !== 'undefined') {\n"
+    "            for (const f of sim.factions) FACTION_COL[f.name] = f.color;\n"
+    "            FACTION_COL['Нейтралы'] = '#8a8a8a';\n"
+    "        }")
+
+# ---------- 3c3) HUD «Партия»: показываем настоящую фракцию, а не строку-
+# метку, которая не менялась годами. Берём самую влиятельную партию или
+# артель, иначе честно говорим, что фракций ещё нет.
+sub("factions-hud",
+    "        setText('hudParty', `🚩 Партия: ${sim.party}`);",
+    """        setText('hudParty', (() => {
+            const fs = (sim.factions || []).filter(f => f.memberIds.length >= 2)
+                .sort((a, b) => facWeight(b) - facWeight(a));
+            const top = fs.find(f => f.kind === 'party') || fs[0];
+            return top ? `🚩 ${top.name} (${top.memberIds.length})` : `🚩 Фракций пока нет`;
+        })());""")
+
+# ---------- 3c4) при спавне фракции нет: раньше жителя сразу записывали в
+# «Союз Севера»/«Лигу Юга» по чётности — ребёнок рождался «в партии», которой
+# не существует. Пусть фракцию даёт жизнь (клан/артель/партия), а не спавн.
+sub("factions-spawn",
+    "            faction: opts.faction || (sim.people.length % 2 === 0 ? 'Союз Севера' : 'Лига Юга'),",
+    "            faction: opts.faction || null,\n"
+    "            factionId: null,")
+
+# ---------- 3d) панель фракций ----------
+sub("factions-panel",
+    "    function updateWatPanel() {",
+    """    // Глиф вида фракции: эмодзи в этом рендере не грузятся (в HUD и кнопках
+    // тоже пустые квадраты), поэтому в панели — буквенные знаки с цветом.
+    function kindGlyph(kind) {
+        return { clan: 'К', party: 'П', group: 'Г', faction: 'Ф' }[kind] || '•';
+    }
+    function updateFacPanel() {
+        const el = document.getElementById('facBody');
+        if (!el) return;
+        facInit();
+        const alert = document.getElementById('facAlert');
+        const fs = sim.factions.slice().sort((a, b) => facWeight(b) - facWeight(a));
+        if (alert) alert.innerHTML = fs.length
+            ? `<b class="text-amber-200">${fs.length} ${fs.length === 1 ? 'группа' : 'группы'}</b>`
+            : '<b class="text-slate-400">пока тихо</b>';
+        if (!fs.length) {
+            setHtml(el, '<div>Община ещё не разделилась: нет ни кланов, ни партий. Живите дольше — появятся.</div>');
+            return;
+        }
+        const rows = fs.slice(0, 5).map((f, i) => {
+            const k = facKindOf(f);
+            const lead = sim.people.find((p) => p.id === f.leaderId);
+            const moodCol = f.mood > 60 ? 'text-emerald-200' : f.mood > 35 ? 'text-amber-200' : 'text-rose-200';
+            const moodIcon = f.mood > 60 ? '▲' : f.mood > 35 ? '●' : '▼';
+            const moodWord = f.mood > 60 ? 'довольны' : f.mood > 35 ? 'ровно' : 'ропщут';
+            return `<div class="border-t border-white/10 pt-0.5 ${i === 0 ? 'border-t-0 pt-0' : ''}">`
+                + `<div><span style="color:${f.color};font-weight:700">${kindGlyph(f.kind)}</span> <b>${f.name}</b>`
+                + ` <span class="text-slate-400">· ${f.memberIds.length} чел. · вес ${facWeight(f)}</span></div>`
+                + `<div class="text-slate-400">${lead ? 'вожак: ' + lead.name : 'без вожака'}`
+                + ` · <span class="${moodCol}">${moodIcon} ${moodWord} ${Math.round(f.mood)}</span>`
+                + ` · казна ${Math.round(f.wealth)}</div></div>`;
+        }).join('');
+        const neutral = sim.people.filter((p) => !p.factionId).length;
+        setHtml(el, rows + `<div class="text-slate-400">Вне фракций: ${neutral} из ${sim.people.length}</div>`);
+    }
+    function updateWatPanel() {""")
+
+sub("factions-panel-call",
+    "        try { updateSocPanel(); } catch (_) {}",
+    "        try { updateSocPanel(); } catch (_) {}\n        try { updateFacPanel(); } catch (_) {}")
+
+# ---------- 3e) кнопка «Новая фракция» ----------
+sub("factions-handler",
+    "        document.getElementById('actDeclareWar')?.addEventListener('click', () => { toggleWarState(); updateAllUi(); });",
+    """        document.getElementById('actFormFaction')?.addEventListener('click', () => {
+            facInit();
+            const free = sim.people.filter((p) => isAdult(p) && !p.factionId && p.tr);
+            if (free.length < 2) {
+                addChronicle('🚩 Для новой фракции нужны хотя бы двое свободных взрослых.');
+                playSoftSound('event'); updateAllUi(); return;
+            }
+            // тот, кто затевает: самый влиятельный из свободных
+            free.sort((a, b) => (b.rep || 0) - (a.rep || 0));
+            const founder = free[0];
+            const kind = sim.factions.some((f) => f.kind === 'party') ? 'group' : 'party';
+            const crew = [founder, ...free.slice(1, 4)];
+            const f = facCreate(kind, { members: crew, idea: kind === 'party' ? 'order' : 'labor' });
+            for (const p of crew) recordPersonCausalEvent(p, 19, `Основал(а) «${f.name}»`, f.name, 7.0);
+            addChronicle(`${facKindOf(f).icon} ${founder.name} основал(а) ${facKindOf(f).word} «${f.name}» — ${crew.length} чел.`);
+            playSoftSound('event');
+            updateAllUi();
+        });
+        document.getElementById('actDeclareWar')?.addEventListener('click', () => { toggleWarState(); updateAllUi(); });""")
+
+# ---------- 3f) война по фракциям вместо чётности индекса ----------
+sub("factions-war",
+    "            sim.people.forEach((p, idx) => {\n                p.faction = idx % 2 === 0 ? sim.war.factions[0] : sim.war.factions[1];",
+    "            sim.people.forEach((p, idx) => {\n                // делим не по чётности, а по фракциям, если они есть\n                if (!facAssignWar()) p.faction = idx % 2 === 0 ? sim.war.factions[0] : sim.war.factions[1];")
+
 # ---------- 4) кнопки 3D в шапке (видимы и на мобильном) ----------
 bar = """            <button id="btnNewWorld" type="button" class="hdr-extra glass-btn px-2.5 py-1 text-xs">🌱 Новый мир</button>
             <div id="mode3dBar" class="flex items-center gap-1 ml-1">
