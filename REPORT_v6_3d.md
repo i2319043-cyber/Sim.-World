@@ -284,7 +284,7 @@ FPS под SwiftShader: 3D ≈ 0.3–1.8 кадра/с, 2D ≈ 1.3 — **шум�
 
 ## Android APK
 
-Собрана обёртка вокруг той же сборки: `dist/evolution-world.apk` (1 639 272 Б, md5 `673d69eebd22d2d85b95cd1820ae7f66`),
+Собрана обёртка вокруг той же сборки: `dist/evolution-world.apk` (1 639 272 Б, md5 `50df0574a65f8370505181c1d1491912`),
 пакет `fi.simworld.evolution`, versionCode 34, minSdk 23, targetSdk 34, без интернет-разрешения.
 
 * Устройство: одно `Activity` (`android.app.Activity`, без androidx) + `WebView` во весь экран,
@@ -296,7 +296,7 @@ FPS под SwiftShader: 3D ≈ 0.3–1.8 кадра/с, 2D ≈ 1.3 — **шум�
   (совпадает с игрой побайтово, `cmp`); 5 иконок; `classes.dex` 4 104 Б с `MainActivity`; `resources.arsc` без
   сжатия и с выравниванием; `screenOrientation=10` (fullSensor); подпись v1 (META-INF) + v2 (APK Sig Block).
 * **Не проверено:** фактический запуск на устройстве/эмуляторе (в песочнице их нет) и FPS на реальном GPU.
-* Релиз `apk-a9b2cc2`; артефакт прогона `evolution-world-apk`.
+* Релиз `apk-2183ad8`; артефакт прогона `evolution-world-apk`.
 
 ## Арт-итерация: лес на склонах (этап 33, продолжение)
 
