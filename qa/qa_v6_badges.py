@@ -139,6 +139,43 @@ async def main():
               f"{info['pxMin']}–{info['pxMax']} px")
         check(len(errs) == 0, 'нет pageerror', f'{len(errs)}' if errs else '0')
 
+        # Значки преступлений: погоня, тюрьма и жертва — те же пульсирующие
+        # состояния, что и остальные. Здесь же проверяем prefers-reduced-motion:
+        # во второй вкладке пульс обязан быть ровно 1.
+        crime = await page.evaluate("""() => {
+            const a = sim.people[0];
+            a.life = a.life || {}; a.life.act = 'flee'; a.life.walk = true;
+            a.life.dur = 1e9; a.life.t = 1e9; a.wanted = 5;
+            sim.camera.x = a.x; sim.camera.y = a.y; sim.camera.zoom = 1.6;
+            const out = [];
+            for (let k = 0; k < 6; k++) { runTicks(3); __V6.frame(); out.push(+__V6.lastPulse.toFixed(4)); }
+            return {pulses: out, st: personStatus(a).k};
+        }""")
+        check(crime['st'] in ('wanted', 'fear') and max(crime['pulses']) > 1.005,
+              'у преступника в розыске пульсирующий значок',
+              f"статус {crime['st']}, пульс {min(crime['pulses'])}–{max(crime['pulses'])}")
+
+        rm = await browser.new_page(viewport={'width': 1000, 'height': 700}, reduced_motion='reduce')
+        await rm.goto(HTML, wait_until='load')
+        await rm.wait_for_function('() => window.__V6 && window.__V6.ready', timeout=30000)
+        await rm.click('#ssBtnNew'); await rm.wait_for_timeout(300)
+        await rm.evaluate("() => { Start.cfg().seedText = '777'; Start.show('setup'); }")
+        await rm.wait_for_timeout(200)
+        await rm.click('#ssBtnStart'); await rm.wait_for_timeout(1800)
+        calm = await rm.evaluate("""() => {
+            const a = sim.people[0];
+            a.life = a.life || {}; a.life.act = 'flee'; a.life.walk = true;
+            a.life.dur = 1e9; a.life.t = 1e9; a.wanted = 5;
+            sim.camera.x = a.x; sim.camera.y = a.y; sim.camera.zoom = 1.6;
+            const out = [];
+            for (let k = 0; k < 6; k++) { runTicks(3); __V6.frame(); out.push(+__V6.lastPulse.toFixed(4)); }
+            return {reduced: V6_REDUCED, pulses: out};
+        }""")
+        check(calm['reduced'] and set(calm['pulses']) == {1.0},
+              'при prefers-reduced-motion значки не пульсируют',
+              f"reduced={calm['reduced']}, пульс {sorted(set(calm['pulses']))}")
+        await rm.close()
+
         # значок не прячется за домами: depthTest выключен
         depth = await page.evaluate("""() => {
             let dt = null;

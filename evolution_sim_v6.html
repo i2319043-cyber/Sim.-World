@@ -5587,6 +5587,437 @@ three/build/three.module.js:
         recordPersonCausalEvent(v, 13, `${p.name} обокрал(а) меня`, p.name, 9.0); psyImpulse(v, 'anger', 30); psyImpulse(v, 'resent', 25);
         psyLog(v, `Обокраден(а): ${p.name}`); psyLog(p, `Украл(а) у ${v.name}`); psyChron(`🗡️ Кража: ${p.name} обокрал(а) ${v.name}.`);
     }
+    // =========================================================================
+    // 5y. ПРЕСТУПЛЕНИЯ КАК ДЕЙСТВИЕ В МИРЕ
+    // =========================================================================
+    // До этого криминал был статистикой: раз в ~4 тика человек «уходил на
+    // crime», ему росло wanted, а жертва тихо теряла деньги в таблице. Никто
+    // никуда не шёл, ничего не происходило на глазах.
+    //
+    // Теперь преступление — последовательность шагов в мире:
+    //   замысел → подход к жертве/дому → сцена (удар, взлом, удар в спину) →
+    //   исход (украл, ранил, убил) → побег или стражники и суд.
+    // Каждый шаг виден: точка сцены на карте, знак над головой, запись с
+    // именами и местом, память у жертвы и свидетелей.
+    //
+    // Насилие ограничено возрастом: жертвами насилия и разбоя бывают только
+    // взрослые. Убийство доступно, но редко: без повода и без оружия его не
+    // бывает, а после него община ищет убийцу.
+
+    const CRIME_KINDS = {
+        theft:    { k: 'theft',    ic: '🕏', name: 'кража',           w: 1.0, min: 0, weight: 34, dur: 70,
+                    needClose: 26, needWeapon: 0, consent: false, adultsOnly: false },
+        burglary: { k: 'burglary', ic: '🏚️', name: 'взлом дома',      w: 1.6, min: 0, weight: 18, dur: 120,
+                    needClose: 34, needWeapon: 0, consent: false, adultsOnly: false },
+        mugging:  { k: 'mugging',  ic: '🔪', name: 'разбой',          w: 2.2, min: 0, weight: 14, dur: 60,
+                    needClose: 22, needWeapon: 0, consent: false, adultsOnly: true },
+        assault:  { k: 'assault',  ic: '✊', name: 'избиение',        w: 1.8, min: 0, weight: 13, dur: 50,
+                    needClose: 20, needWeapon: 0, consent: false, adultsOnly: true },
+        rape:     { k: 'rape',     ic: '⚠️', name: 'насилие',         w: 3.6, min: 0.55, weight: 5, dur: 80,
+                    needClose: 18, needWeapon: 1, consent: false, adultsOnly: true },
+        murder:   { k: 'murder',   ic: '🗡️', name: 'убийство',        w: 5.0, min: 0.72, weight: 4, dur: 55,
+                    needClose: 16, needWeapon: 1, consent: false, adultsOnly: true }
+    };
+    // Порядок наказаний: чем тяжелее, тем дольше суд и тем выше розыск.
+    const CRIME_ORDER = ['theft', 'burglary', 'mugging', 'assault', 'rape', 'murder'];
+
+    function crimeInit() {
+        if (!Array.isArray(sim.crimeLog)) sim.crimeLog = [];
+        if (!sim.crimeStats) sim.crimeStats = { theft: 0, burglary: 0, mugging: 0, assault: 0, rape: 0, murder: 0 };
+        if (sim.crimeEffects === undefined) sim.crimeEffects = [];
+    }
+
+    // Насколько человек вообще склонен к преступлению прямо сейчас.
+    // Считаем от нужды, обиды и характера — не от «уровня преступности в мире».
+    function crimePropensity(p) {
+        if (!p || !p.tr || p.hp <= 0) return 0;
+        if (p.legalStatus === 'В тюрьме') return 0;
+        if (!isAdult(p)) return 0;
+        const T = p.tr, e = p.emo || {};
+        let s = 0;
+        s += (1 - (T.honesty ?? 0.5)) * 0.55;             // нечестность — топливо
+        s += ((T.selfishness ?? 0.5) - 0.35) * 0.2;
+        s += ((T.risk ?? 0.5) - 0.4) * 0.18;
+        s += ((e.anger || 0) / 100) * 0.35;               // злость
+        s += ((e.resent || 0) / 100) * 0.3;               // обида на мир
+        s += (p.hunger > 85 ? 0.35 : p.hunger > 60 ? 0.15 : 0);   // голод толкает
+        s += (p.wealth < 2 ? 0.2 : p.wealth > 24 ? -0.25 : 0);    // нужда или, наоборот, сытость
+        s -= ((p.rep || 0) * 0.03);
+        s -= (sim.crimeIndex || 0) * 0.002;               // в спокойном мире меньше соблазна
+        if (p.inSyndicate) s += 0.25;
+        if (sim.war && sim.war.active) s += 0.1;
+        return Math.max(0, Math.min(1.2, s));
+    }
+
+    // Кого человек может выбрать жертвой: рядом, не родня, не сильнее себя.
+    function crimeFindTarget(p, kind) {
+        const K = CRIME_KINDS[kind];
+        let best = null, bs = -1e9;
+        for (const q of sim.people) {
+            if (q === p || q.hp <= 0) continue;
+            if (isRelative(p, q)) continue;
+            if (q.legalStatus === 'В тюрьме') continue;
+            if (K.adultsOnly && !isAdult(q)) continue;            // насилие и разбой — только взрослые
+            if (kind === 'burglary') { /* дом жертвы, не она сама — проверка ниже */ }
+            const d = Math.hypot(q.x - p.x, q.y - p.y);
+            if (d > (kind === 'burglary' ? 900 : 460)) continue;
+            // жертва не должна быть заметно сильнее: нападают на слабых
+            const strong = (q.rep || 0) * 0.4 + ((q.tr && q.tr.courage) || 0.5) * 6 - (q.hp < 50 ? 3 : 0);
+            const mine = (p.rep || 0) * 0.4 + ((p.tr && p.tr.courage) || 0.5) * 6;
+            let sc = (mine - strong) * 0.8;
+            sc -= d * 0.01;
+            // обида на конкретного человека — сильный мотив
+            const r = p.rel && p.rel[q.id];
+            if (r && r.a < -20) sc += 2.5;
+            // деньги/добро у жертвы: воры идут к тем, у кого есть что взять
+            if (kind === 'theft' || kind === 'mugging' || kind === 'burglary') sc += Math.min(4, (q.wealth || 0) * 0.12);
+            // насилие — не «логичный выбор»: чем меньше поводов, тем реже
+            if (kind === 'rape') sc -= 1.2 + ((p.emo && p.emo.resent > 50) ? 0 : 2.0);
+            if (kind === 'murder') sc -= 1.0 + (r && r.a < -35 ? 0 : 3.0);
+            if (sc > bs) { bs = sc; best = q; }
+        }
+        return best;
+    }
+
+    // Повод для убийства: вражда, война, синдикат или крайняя обида.
+    // Просто так, «из воздуха», убийств не бывает.
+    function crimeMotiveFor(p, kind) {
+        if (!p || !p.emo) return false;
+        const e = p.emo;
+        if (kind === 'murder') {
+            const hasEnemy = Object.entries(p.rel || {}).some(([, r]) => r.a < -45 && r.en);
+            return hasEnemy || e.resent > 55 || (e.anger > 78 && (p.tr.honesty ?? 0.5) < 0.25) || (p.inSyndicate && Math.random() < 0.4);
+        }
+        if (kind === 'rape') {
+            return e.resent > 45 || e.anger > 70 || (1 - (p.tr.empathy ?? 0.5)) > 0.75;
+        }
+        if (kind === 'assault' || kind === 'mugging') return e.anger > 45 || e.resent > 30 || p.hunger > 80;
+        return true;                                        // кража и взлом — по нужде и складу
+    }
+
+    // Выбор преступления: вес вида × склонность × повод × наличие оружия.
+    function crimePickKind(p) {
+        const prop = crimePropensity(p);
+        if (prop < 0.22) return null;
+        const armed = (p.weaponTier || 1) >= 2 || p.tool > 0;
+        const cands = [];
+        let tot = 0;
+        for (const k of CRIME_ORDER) {
+            const K = CRIME_KINDS[k];
+            if (!crimeMotiveFor(p, k)) continue;
+            let w = K.weight * (0.4 + prop);
+            if (K.needWeapon && !armed) w *= 0.12;          // без оружия — почти не идут
+            if (K.needWeapon && armed) w *= 1.4;
+            if (p.inSyndicate) w *= 1.5;
+            if (w <= 0) continue;
+            cands.push([k, w]); tot += w;
+        }
+        if (!tot) return null;
+        let r = Math.random() * tot;
+        for (const [k, w] of cands) { r -= w; if (r <= 0) return k; }
+        return cands[0][0];
+    }
+
+    function crimeNearbyWitnesses(p, x, y, r) {
+        return sim.people.filter((q) => q !== p && q.hp > 0 && Math.hypot(q.x - x, q.y - y) <= (r || 170));
+    }
+
+    function crimeLog(entry) {
+        crimeInit();
+        entry.year = sim.year;
+        entry.tick = sim.tickCount;
+        sim.crimeLog.unshift(entry);
+        if (sim.crimeLog.length > 60) sim.crimeLog.pop();
+    }
+
+    // --- шаги преступления -------------------------------------------------
+    // Начинаем: выбираем вид, жертву и идём к ней. Всё остальное — в сцене.
+    function crimeBegin(p) {
+        crimeInit();
+        if (!p || p.crime || p.hp <= 0 || p.legalStatus === 'В тюрьме') return false;
+        if ((p.crimeCool || 0) > sim.tickCount) return false;
+        if (sim.crimeIndex > 42 && Math.random() < 0.85) return false;    // в спокойном мире страшно
+        const kind = crimePickKind(p);
+        if (!kind) return false;
+        const K = CRIME_KINDS[kind];
+        const target = crimeFindTarget(p, kind);
+        if (!target) return false;
+        if (kind === 'burglary' && (target.homeIdx ?? -1) < 0) return false;
+        p.crime = { kind, stage: 'approach', targetId: target.id, t: 0, started: sim.tickCount, witnessIds: [] };
+        p.wanted = Math.min(10, (p.wanted || 0) + K.w * 0.2);
+        const dest = kind === 'burglary' ? lifeHomePos(target) : { x: target.x, y: target.y };
+        lifeGo(p, p.life || lifeInit(p), 'crime', dest, 240);
+        crimeLog({ kind, actor: p.id, actorName: p.name, target: target.id, targetName: target.name,
+            stage: 'замысел', place: null, result: 'готовится' });
+        return true;
+    }
+
+    // Сцена: то, ради чего всё затевалось. Возвращает исход.
+    function crimeScene(p) {
+        const C = p.crime;
+        if (!C) return;
+        const P = sim.people.find((q) => q.id === C.targetId);
+        const K = CRIME_KINDS[C.kind];
+        if (!P || P.hp <= 0) { crimeAbort(p, 'жертва ушла'); return; }
+        const armed = (p.weaponTier || 1) >= 2 || p.tool > 0;
+        const d = Math.hypot(P.x - p.x, P.y - p.y);
+        // замах не получился: жертва далеко или убежала
+        if (C.kind !== 'burglary' && d > K.needClose + 30) { crimeAbort(p, 'не догнал(а)'); return; }
+        const witnesses = crimeNearbyWitnesses(p, P.x, P.y, 180);
+        C.witnessIds = witnesses.map((q) => q.id);
+        const hitChance = Math.min(0.95, 0.35 + ((p.tr && p.tr.courage) || 0.5) * 0.3 + (armed ? 0.25 : 0));
+        let result = '';
+        switch (C.kind) {
+            case 'theft': {
+                const amt = Math.min(8, Math.max(1, (P.wealth || 0) * 0.35));
+                P.wealth = Number(Math.max(0, (P.wealth || 0) - amt).toFixed(1));
+                p.wealth = Number(((p.wealth || 0) + amt).toFixed(1));
+                result = `украл(а) ${amt.toFixed(1)}`;
+                break;
+            }
+            case 'burglary': {
+                const amt = Math.min(14, Math.max(2, (P.wealth || 0) * 0.55 + 2));
+                P.wealth = Number(Math.max(0, (P.wealth || 0) - amt).toFixed(1));
+                p.wealth = Number(((p.wealth || 0) + amt).toFixed(1));
+                // в доме был запас еды — его тоже унесли
+                if ((P.homeIdx ?? -1) >= 0 && sim.resources.food > 4) {
+                    const f = Math.min(6, sim.resources.food * 0.05);
+                    sim.resources.food -= f; p.carry = Math.min(CARRY_MAX, (p.carry || 0) + Math.round(f * 0.4));
+                }
+                result = `взломал(а) дом, взял(а) ${amt.toFixed(1)}`;
+                break;
+            }
+            case 'mugging': {
+                const amt = Math.min(12, Math.max(2, (P.wealth || 0) * 0.6));
+                P.wealth = Number(Math.max(0, (P.wealth || 0) - amt).toFixed(1));
+                p.wealth = Number(((p.wealth || 0) + amt).toFixed(1));
+                P.hp = Math.max(1, P.hp - 8);
+                result = `отнял(а) ${amt.toFixed(1)} и ударил(а)`;
+                break;
+            }
+            case 'assault': {
+                P.hp = Math.max(1, P.hp - (10 + Math.round(Math.random() * 14)));
+                result = `избил(а) до ${Math.round(P.hp)} hp`;
+                break;
+            }
+            case 'rape': {
+                // последствия: глубокий след у жертвы, страх и недоверие
+                P.hp = Math.max(1, P.hp - 6);
+                result = 'насилие';
+                break;
+            }
+            case 'murder': {
+                // убийство удаётся не всегда: жертва может отбиться
+                if (Math.random() < hitChance) {
+                    P.hp = 0;
+                    result = 'убил(а)';
+                } else {
+                    P.hp = Math.max(1, P.hp - 25);
+                    result = 'покушение сорвалось';
+                }
+                break;
+            }
+        }
+        // память жертвы и свидетелей — то, что делает преступление «настоящим»
+        crimeMemory(p, P, C.kind, result, witnesses);
+        crimeLog({ kind: C.kind, actor: p.id, actorName: p.name, target: P.id, targetName: P.name,
+            stage: 'сцена', place: { x: Math.round(P.x), y: Math.round(P.y) }, result,
+            witnesses: witnesses.length });
+        sim.crimeStats[C.kind] = (sim.crimeStats[C.kind] || 0) + 1;
+        p.wanted = Math.min(10, (p.wanted || 0) + K.w * 0.8);
+        sim.crimeIndex = Math.min(100, (sim.crimeIndex || 0) + K.w * 0.9);
+        // точка на карте: место преступления видно в 3D
+        crimeInit();
+        sim.crimeEffects.push({ x: P.x, y: P.y, kind: C.kind, t: sim.tickCount, life: 1 });
+        if (sim.crimeEffects.length > 24) sim.crimeEffects.shift();
+        // личное дело преступника: в карточке видно последнее дело
+        if (!Array.isArray(p.crimeHistory)) p.crimeHistory = [];
+        p.crimeHistory.push({ kind: C.kind, target: P.name, tick: sim.tickCount, result });
+        if (p.crimeHistory.length > 6) p.crimeHistory.shift();
+        C.stage = witnesses.length && Math.random() < 0.75 ? 'flee' : 'done';
+        C.done = sim.tickCount;
+        const str = `${CRIME_KINDS[C.kind].ic} ${p.name} — ${CRIME_KINDS[C.kind].name}: ${P.name} (${result})${witnesses.length ? `, видели ${witnesses.length}` : ' без свидетелей'}.`;
+        addChronicle(str);
+        if (C.kind === 'murder' && P.hp <= 0) {
+            addChronicle(`🗡️ ${P.name} убит(а). Община ищет ${p.name}.`);
+        }
+        if (witnesses.length && Math.random() < 0.8) crimeReport(p, witnesses);
+        if (C.stage === 'flee') { p.crimeCool = sim.tickCount + DAY_TICKS * 2; lifeFlee(p, p.life || lifeInit(p)); }
+        p.crime = null;
+    }
+
+    function crimeAbort(p, why) {
+        if (!p) return;
+        if (p.crime) {
+            crimeLog({ kind: p.crime.kind, actor: p.id, actorName: p.name, target: p.crime.targetId,
+                targetName: (sim.people.find((q) => q.id === p.crime.targetId) || {}).name || '—',
+                stage: 'сорвалось', result: why || '' });
+        }
+        p.crime = null;
+        p.crimeCool = sim.tickCount + DAY_TICKS * 0.5;
+        if (p.life) p.life.act = 'idle';
+    }
+
+    // Память: жертва запоминает насильника навсегда (в longTermMemory),
+    // свидетели — тоже. Из этого потом растут месть, суд и распри.
+    function crimeMemory(p, P, kind, result, witnesses) {
+        const K = CRIME_KINDS[kind];
+        const heavy = kind === 'rape' || kind === 'murder' || kind === 'assault';
+        const imp = heavy ? 10 : 7;
+        if (P) {
+            const r = relGet(P, p.id, true);
+            r.a = Math.max(-100, r.a - (kind === 'murder' ? 100 : kind === 'rape' ? 80 : 45));
+            r.t = 0; r.en = 1;
+            // Жертва помечена: пока она «пострадавшая», над головой горит метка,
+            // а в карточке видно, от кого. Без этого значок жертвы не появлялся.
+            P.crimeVictimUntil = sim.tickCount + DAY_TICKS * (heavy ? 4 : 2);
+            P.crimeVictimBy = p.id;
+            recordPersonCausalEvent(P, kind === 'murder' ? 6 : 13, `${p.name}: ${K.name}`, p.name, imp);
+            psyLog(P, `Пережил(а) ${K.name} — ${p.name}`);
+            if (kind === 'rape' || kind === 'murder') {
+                // глубокий след: место, виновник, страх
+                if (!Array.isArray(P.longTermMemory)) P.longTermMemory = [];
+                P.longTermMemory.unshift({ text: `${K.name}: ${p.name}`, place: { x: P.x, y: P.y }, deep: true,
+                    tick: sim.tickCount, danger: 'person', who: p.id });
+                if (P.longTermMemory.length > 24) P.longTermMemory.pop();
+                psyImpulse(P, 'fear', 55); psyImpulse(P, 'safe', -40); psyImpulse(P, 'anx', 40);
+                if (!Array.isArray(P.avoid)) P.avoid = [];
+                P.avoid.push({ x: p.x, y: p.y, u: sim.tickCount + DAY_TICKS * 8 });
+                if (P.avoid.length > 4) P.avoid.shift();
+                P.memTrauma = Math.min(100, (P.memTrauma || 0) + 25);
+            } else {
+                psyImpulse(P, 'anger', 30); psyImpulse(P, 'resent', 25); psyImpulse(P, 'safe', -20);
+            }
+        }
+        for (const w of witnesses || []) {
+            if (!w || w === P) continue;
+            recordPersonCausalEvent(w, 18, `Видел(а) ${K.name}: ${p.name}`, p.name, heavy ? 9 : 7.5);
+            psyLog(w, `Свидетель ${K.name}: ${p.name} над ${P ? P.name : 'человеком'}`);
+            psyImpulse(w, 'fear', heavy ? 30 : 12);
+            const rw = relGet(w, p.id, true); rw.a = Math.max(-100, rw.a - 30); rw.t = Math.max(0, rw.t - 20);
+        }
+    }
+
+    // Свидетели идут к страже (или, если стражи нет, кричат на весь посёлок).
+    function crimeReport(p, witnesses) {
+        const guards = sim.people.filter((q) => (q.role || '').includes('Страж') && q.hp > 0 && q.legalStatus !== 'В тюрьме');
+        if (!guards.length) {
+            addChronicle('📣 О преступлении узнал весь посёлок — стражи нет, судить некому.');
+            return;
+        }
+        crimeInit();
+        const g = guards[Math.floor(Math.random() * guards.length)];
+        g.crimeLead = { suspectId: p.id, until: sim.tickCount + DAY_TICKS * 1.6, kind: p.crime ? p.crime.kind : 'theft' };
+        g.wanted = Math.min(10, (g.wanted || 0) + 0);   // не нужно, оставляем 0 — это жертва, не страж
+        addChronicle(`🛡️ ${g.name} получил(а) донесение и идёт по следу ${p.name}.`);
+    }
+
+    // Стражник у погони: подошёл и взял. Насилие над ним не считается.
+    function crimeArrest(guard, p) {
+        if (!guard || !p || p.hp <= 0) return;
+        p.legalStatus = 'В тюрьме';
+        p.prisonTicks = DAY_TICKS * 2;
+        p.wanted = 0;
+        p.crimeCool = sim.tickCount + DAY_TICKS * 6;
+        if (p.crime) p.crime = null;
+        if (p.life) p.life.act = 'idle';
+        if (!sim.prison) sim.prison = { n: 0 };
+        sim.prison.n = (sim.prison.n || 0) + 1;
+        const home = lifeBuilding('prison');
+        p.x = home.x + 18; p.y = home.y + 22;
+        recordPersonCausalEvent(p, 20, `${guard.name} арестовал(а) меня`, guard.name, 9.2);
+        recordPersonCausalEvent(guard, 17, `Задержал(а) ${p.name}`, p.name, 8.4);
+        psyImpulse(p, 'fear', 30); psyImpulse(p, 'shame', 20);
+        addChronicle(`🚔 ${guard.name} задержал(а) ${p.name}. Суд ждёт.`);
+        crimeLog({ kind: 'arrest', actor: p.id, actorName: p.name, target: guard.id, targetName: guard.name,
+            stage: 'задержание', result: 'в тюрьме', place: { x: Math.round(p.x), y: Math.round(p.y) } });
+        playSoftSound('alert');
+    }
+
+    // Тик: бежать за преступником, если стража получила донесение.
+    function crimeGuardTick(guard) {
+        if (!guard || guard.legalStatus === 'В тюрьме' || guard.hp <= 0) return;
+        const lead = guard.crimeLead;
+        if (!lead || lead.until < sim.tickCount) { guard.crimeLead = null; return; }
+        const p = sim.people.find((q) => q.id === lead.suspectId);
+        if (!p || p.hp <= 0 || p.legalStatus === 'В тюрьме') { guard.crimeLead = null; return; }
+        const d = Math.hypot(p.x - guard.x, p.y - guard.y);
+        if (d < 34) { crimeArrest(guard, p); guard.crimeLead = null; return; }
+        const L = guard.life || lifeInit(guard);
+        // Погоня — не обычное дело: её нельзя «завершить», как работу. Раньше
+        // стражник доходил до старой точки, lifeFinish ставил act='idle', и
+        // следующее решение жизни уводило его искать пару. Теперь цель
+        // обновляется КАЖДЫЙ тик (см. crimes-pursue-follow в lifeWalk), а здесь
+        // только следим, чтобы действие и бег были на месте.
+        if (L.act !== 'pursue' || !L.walk) {
+            L.act = 'pursue'; L.x = p.x; L.y = p.y; L.dur = 1e9; L.t = 1e9;
+            L.walk = Math.hypot(p.x - guard.x, p.y - guard.y) > 6;
+            L.stuck = 0; L.walkT = 0;
+            guard.currentGoal = 'Гонится за преступником';
+            if (Math.random() < 0.3) addChronicle(`🏃 ${guard.name} гонится за ${p.name}.`);
+        }
+    }
+
+    // Шаг жизни «идёт на преступление»: подход → сцена.
+    function crimeLifeTick(p, L) {
+        const C = p.crime;
+        if (!C) return;
+        if (L.act !== 'crime' && L.act !== 'pursue') { crimeAbort(p, 'отвлёкся'); return; }
+        if (L.walk) return;                                    // ещё идёт
+        C.t += 1;
+        if (C.stage === 'approach') {
+            const P = sim.people.find((q) => q.id === C.targetId);
+            if (!P || P.hp <= 0) { crimeAbort(p, 'жертва ушла'); return; }
+            // если жертва отбежала — подойти заново
+            const dest = C.kind === 'burglary' ? lifeHomePos(P) : { x: P.x, y: P.y };
+            if (Math.hypot(dest.x - p.x, dest.y - p.y) > (CRIME_KINDS[C.kind].needClose + 24)) {
+                lifeGo(p, L, 'crime', dest, 240);
+                if (C.t > 900) crimeAbort(p, 'не догнал(а)');
+                return;
+            }
+            C.stage = 'scene';
+            L.dur = CRIME_KINDS[C.kind].dur; L.t = L.dur;
+            return;
+        }
+        if (C.stage === 'scene') {
+            if (--L.t <= 0) crimeScene(p);
+        }
+    }
+
+    // Раз в ~600 тиков: мирная жизнь общины может родить преступника —
+    // и это не абстракция, а конкретный человек с мотивом.
+    function crimeWorldTick() {
+        crimeInit();
+        // тюремные сроки идут
+        for (const p of sim.people) {
+            if (p.legalStatus !== 'В тюрьме') continue;
+            p.prisonTicks = (p.prisonTicks || 0) - 600;
+            if (p.prisonTicks <= 0) {
+                p.legalStatus = 'Законопослушный';
+                p.prisonTicks = 0;
+                p.x = lifeBuilding('prison').x + 30;
+                p.y = lifeBuilding('prison').y + 40;
+                psyImpulse(p, 'hope', 12);
+                recordPersonCausalEvent(p, 23, 'Освобождён(а) по сроку', 'Суд', 7.4);
+                addChronicle(`🚪 ${p.name} вышел(ла) на свободу.`);
+            }
+        }
+        // стражи идут по следу
+        for (const g of sim.people) {
+            if ((g.role || '').includes('Страж') && g.crimeLead) crimeGuardTick(g);
+        }
+        // новые преступления: не чаще раза в полдня и не в голодном упадке
+        if (sim.tickCount - (sim._lastCrimeTry || -1e9) < DAY_TICKS * 0.6) return;
+        sim._lastCrimeTry = sim.tickCount;
+        const cands = sim.people.filter((p) => p.hp > 0 && isAdult(p) && p.legalStatus !== 'В тюрьме' && !p.crime);
+        if (!cands.length) return;
+        // кого тянет — тот и идёт; проверяем 3 случайных, чтобы не гонять всех
+        for (let i = 0; i < 3; i++) {
+            const p = cands[(Math.random() * cands.length) | 0];
+            if (Math.random() > 0.5) continue;
+            if (crimeBegin(p)) break;
+        }
+    }
     function psyMeet(p, q, kind) {
         if (!p.tr || !q.tr) return;
         const c = psyCompat(p, q), small = sim.people.length <= 6 ? 3 : 0;
@@ -6289,11 +6720,12 @@ three/build/three.module.js:
         heal: 'Лечит и ухаживает', patrol: 'Обходит посёлок', deliver: 'Несёт добычу в общину', court: 'Ищет пару', social: 'Беседует с соседом',
         play: 'Играет рядом с семьёй', flee: 'Бежит в укрытие от опасности', share: 'Делится едой с близким', council: 'Выступает на сходе общины', wander: 'Бродит, ищет, чем заняться', idle: 'Думает',
         firefight: 'Тушит пожар', rescue: 'Спасает раненого', evacuate: 'Уводит людей от огня', workparty: 'На общественных работах', festivity: 'Празднует со всеми', water: 'Бежит за водой',
-        drink: 'Пьёт воду из реки', fish: 'Рыбачит на пруду', swim: 'Купается'
+        drink: 'Пьёт воду из реки', fish: 'Рыбачит на пруду', swim: 'Купается',
+        crime: 'Идёт на преступление', pursue: 'Гонится за преступником'
     };
     const LIFE_ACTION = { sleep: 'rest', home: 'rest', shelter: 'shelter', eat: 'eat', eatcarry: 'eat', forage: 'work', hunt: 'work', farm: 'work', chop: 'work', craft: 'work', maketool: 'work', taketool: 'work', study: 'work', trade: 'work', bake: 'work', build: 'work', heal: 'work', patrol: 'work', deliver: 'work', court: 'help', social: 'help', share: 'help', council: 'work', flee: 'shelter',
         firefight: 'help', rescue: 'help', evacuate: 'help', workparty: 'work', festivity: 'rest', water: 'work',
-        drink: 'eat', fish: 'work', swim: 'rest' };
+        drink: 'eat', fish: 'work', swim: 'rest', crime: 'crime', pursue: 'law' };
 
     const dayFrac = () => (0.32 + sim.tickCount / DAY_TICKS) % 1;
     const sunNow = () => Math.sin((dayFrac() - 0.25) * 6.2832);
@@ -6589,6 +7021,8 @@ three/build/three.module.js:
             case 'play': { psyImpulse(p, 'joy', 4); const par = (p.parents || []).map((id) => sim.people.find((x) => x.id === id)).find((x) => x && Math.hypot(x.x - p.x, x.y - p.y) < 90); if (par) { sk('craft', 0.015); sk('survival', 0.015); psyMeet(p, par, 'chat'); } break; }
             case 'council': p.rep = (p.rep || 0) + 1; p.councils = (p.councils || 0) + 1; sk('social', 0.02); for (const q of sim.people) if (q !== p && Math.hypot(q.x - p.x, q.y - p.y) < 160) relGet(q, p.id, true).a += trv(p, 'leadership') > 0.55 ? 1.5 : -0.5; break;
             case 'court': lifeCourtOutcome(p, L); break;
+            case 'crime': crimeAbort(p, 'прервался'); break;
+            case 'pursue': break;
         }
         if (['forage', 'farm', 'chop', 'craft', 'study', 'trade', 'heal', 'patrol', 'bake', 'build'].includes(prev)) { psyImpulse(p, 'conf', 1.5); psyImpulse(p, 'satis', 1); }
         L.act = 'idle';
@@ -7103,6 +7537,10 @@ three/build/three.module.js:
         if (needy && p.goal === 'profession' && p.role === 'Ремесленник' && Math.random() < 0.5) return lifeGo(p, L, 'craft', lifeSitePos(p, 'workshop'), 700);
         if (needy && (p.goal === 'help' || p.goal === 'protect') && p.carry >= 1) { const q = psyNeedy(p); if (q) { L.wid = q.id; return lifeGo(p, L, 'share', { x: q.x + 12, y: q.y + 6 }, 90); } }
         if (needy && p.goal === 'lead' && Math.random() < 0.35) return lifeGo(p, L, 'council', lifeSitePos(p, 'hall'), 500);
+        // криминал: не каждый тик, но именно этот человек может пойти на дело
+        if (adult && p.hp > 0 && p.legalStatus !== 'В тюрьме' && !p.crime && tick >= (p.crimeCool || 0)) {
+            if (Math.random() < 0.22 && crimePropensity(p) > 0.3) { if (crimeBegin(p)) return; }
+        }
         const low = lifeLowStock(pop, si), foodRole = FOOD_ROLES.includes(p.role);
         if (p.tool <= 0 && (low || ['Охотник', 'Земледелец', 'Строитель'].includes(p.role)) && Math.random() < 0.85) return lifeTool(p, L);
         if (low || (foodRole && R.food < lifeTargetStock(pop, si))) return lifeFood(p, adult, L, false);
@@ -7110,10 +7548,21 @@ three/build/three.module.js:
     }
     function lifeInterrupt(p, L) {
         if (['sleep', 'eat', 'eatcarry', 'shelter', 'idle'].includes(L.act)) return;
+        if (L.act === 'crime' || L.act === 'pursue') {
+            if (p.energy < 6) { if (p.crime) crimeAbort(p, 'выдохся'); else lifeAbort(p, L, false); }
+            return;                 // сцену не рвём серединой
+        }
         if (sunNow() < -0.45 || p.energy < 12 || (p.hunger > 85 && L.act !== 'deliver') || (sim.weather === 'Шторм' && L.act !== 'deliver' && L.act !== 'home')) lifeAbort(p, L, false);
     }
     function lifeWalk(p, adult, L) {
         const tick = sim.tickCount;
+        if (L.act === 'pursue') {
+            // догоняем живую цель, а не точку: преступник не стоит на месте
+            const lead = p.crimeLead;
+            const t = lead && sim.people.find((q) => q.id === lead.suspectId);
+            if (!t) { lifeAbort(p, L, false); p.crimeLead = null; return; }
+            L.x = t.x; L.y = t.y;
+        }
         if ((L.act === 'hunt' || L.act === 'court' || L.act === 'social' || L.act === 'share') && (tick + (p.age | 0)) % 20 === 0) {
             const tgt = L.act === 'hunt' ? lifeFindWild(L.wid) : sim.people.find((q) => q.id === L.wid);
             if (!tgt) { lifeAbort(p, L, true); return; }
@@ -7145,6 +7594,9 @@ three/build/three.module.js:
     function lifeStep(p, adult, idx) {
         const L = p.life || lifeInit(p);
         if ((sim.tickCount + idx) % 40 === 0) lifeInterrupt(p, L);
+        // Погоня не должна ждать: lifeWalk делает return, и хук ниже него
+        // просто не выполнялся, пока стражник шёл. Проверяем до ходьбы.
+        if (p.crimeLead && (p.role || '').includes('Страж')) crimeGuardTick(p);
         if (L.act === 'idle') lifeDecide(p, adult, L);
         if (L.walk) { lifeWalk(p, adult, L); return; }
         if (L.act === 'sleep') {
@@ -7157,6 +7609,7 @@ three/build/three.module.js:
             return;
         }
         if (L.act === 'idle') return;
+        if (p.crime) { crimeLifeTick(p, L); return; }
         if (--L.t <= 0) lifeFinish(p, adult, L);
     }
     // ---- суточный пересчёт здоровья: голод убивает, отдых и сытость лечат ----
@@ -7478,6 +7931,22 @@ three/build/three.module.js:
     }
 
     // --- UI ---
+    // Преступление видно не только в хронике: срок, розыск и след жертвы —
+    // в карточке выбранного жителя.
+    function crimeCardHtml(p) {
+        const inPrison = p.legalStatus === 'В тюрьме';
+        const wanted = p.wanted || 0;
+        const victim = (p.crimeVictimUntil || 0) > sim.tickCount;
+        if (!inPrison && wanted < 0.5 && !victim) return '';
+        const rows = [];
+        if (inPrison) rows.push(`<div>Срок: <b class="text-slate-200">ещё ${Math.max(0, (p.prisonTicks || 0) / DAY_TICKS).toFixed(1)} дн.</b> · <span class="text-slate-400">под стражей</span></div>`);
+        if (wanted >= 0.5) rows.push(`<div>Розыск: <b class="text-rose-300">${wanted.toFixed(1)} / 10</b> · ${wanted > 6 ? 'стражники ищут' : 'под подозрением'}</div>`);
+        if (victim) rows.push(`<div>Пострадал(а) от <b class="text-rose-300">${(p.crimeVictimBy && (sim.people.find((q) => q.id === p.crimeVictimBy) || {}).name) || 'нападения'}</b></div>`);
+        const last = (p.crimeHistory || []).slice(-1)[0];
+        if (last) rows.push(`<div class="text-slate-400">Последнее дело: ${CRIME_KINDS[last.kind] ? CRIME_KINDS[last.kind].t : last.kind}</div>`);
+        return `<div class="rounded-lg bg-rose-900/25 border border-rose-400/25 p-1.5 text-[10px] space-y-0.5">
+            <div class="font-semibold text-rose-300">⚖️ Право и преступление</div>${rows.join('')}</div>`;
+    }
     function econCardHtml(p) {
         if (!sim.mkt || p.age < ADULT_AGE) return '';
         const f = econFirmOf(p), fg = p.fgoal;
@@ -7577,6 +8046,7 @@ three/build/three.module.js:
                 if ((sim.tickCount + i) % 600 === 0) { decayLongTermMemory(p); memCheckTriggers(p); }
                 if ((sim.tickCount + i) % 60 === 0) psyTick(p, L);
                 if (sim.tickCount % 120 === 0 && i === 0) { try { facTick(); } catch (e) { console.error('фракции:', e); } }
+                if (sim.tickCount % 600 === 0 && i === 0) { try { crimeWorldTick(); } catch (e) { console.error('преступления:', e); } }
                 if ((sim.tickCount + i) % 900 === 0 || !p.goals || !p.goals.length) psyPlan(p);
 
                 L.analysisEvery = 24;
@@ -9823,11 +10293,24 @@ three/build/three.module.js:
         court: { k: 'court', g: '💘', c: '#ec5b9a', t: 'Ищет пару' },
         wander: { k: 'wander', g: '🚶', c: '#6b7a90', t: 'Бродит' }
     };
+    // Преступление, погоня и тюрьма — состояния того же класса, что и дела:
+    // их видно над головой, а не только в таблице.
+    Object.assign(ST, {
+        crime:  { k: 'crime',  g: 'X', c: '#7c3aed', t: 'Идёт на преступление', pulse: 1 },
+        pursue: { k: 'pursue', g: '!', c: '#2563eb', t: 'Гонится за преступником', pulse: 1 },
+        prison: { k: 'prison', g: '||', c: '#475569', t: 'Под стражей' },
+        victim: { k: 'victim', g: 'v', c: '#be123c', t: 'Пострадал(а)', pulse: 1 },
+        wanted: { k: 'wanted', g: '!', c: '#e11d48', t: 'В розыске', pulse: 1 }
+    });
     const ST_BY_ACT = { eat: 'eat', eatcarry: 'eat', forage: 'forage', hunt: 'hunt', farm: 'farm', chop: 'chop', craft: 'craft', maketool: 'tool', taketool: 'tool', study: 'study', trade: 'trade', bake: 'craft', build: 'craft', heal: 'heal', patrol: 'patrol', deliver: 'deliver', play: 'play', home: 'home', shelter: 'home', social: 'social', court: 'court', wander: 'wander', share: 'share', council: 'council', flee: 'fear',
         firefight: 'firefight', rescue: 'rescue', evacuate: 'evacuate', workparty: 'workday', festivity: 'festival', water: 'workday',
-        drink: 'drink', fish: 'fish', swim: 'swim' };
+        drink: 'drink', fish: 'fish', swim: 'swim', crime: 'crime', pursue: 'pursue' };
     function personStatus(p) {
         const L = p.life || {}, tick = sim.tickCount, adult = isAdult(p);
+        // тюрьма, жертва и побег видны над головой раньше всего прочего
+        if (p.legalStatus === 'В тюрьме') return ST.prison;
+        if ((p.crimeVictimUntil || 0) > tick) return ST.victim;
+        if (p.wanted > 0 && L.act === 'flee') return ST.wanted;
         if (p.hp < 30) return ST.hurt;
         if (sim.war?.active && adult) return ST.war;
         if (p.hunger > 88) return ST.starve;
@@ -12077,7 +12560,7 @@ three/build/three.module.js:
                 <div class="rounded bg-slate-900/50 px-1.5 py-1">⚡ <b>${Math.round(p.energy)}%</b></div>
                 <div class="rounded bg-slate-900/50 px-1.5 py-1">💰 <b>${Math.round(p.wealth)}</b></div>
             </div>
-            ${econCardHtml(p)}
+            ${crimeCardHtml(p)}${econCardHtml(p)}
             <div class="rounded-lg bg-slate-900/45 border border-white/10 p-1.5 text-[10px] space-y-0.5">
                 <div>Состояние: <b class="text-amber-300">${personStatus(p).g} ${personStatus(p).t}</b></div>
                 <div>Занят: <b class="text-emerald-300">${LIFE_LABEL[p.life?.act] || analysis.bestActionLabel}</b></div>
@@ -13328,6 +13811,8 @@ window.__PAINTED_ANIMALS = {"deer_a": "data:image/png;base64,iVBORw0KGgoAAAANSUh
     // Мир строится из тех же heightAt/watKind, что и 2D: река, озёра, пруды,
     // болото и море на месте, дома и люди — рисованные билборды под углом.
     // =====================================================================
+    // prefers-reduced-motion: значки не пульсируют. Читаем один раз на старте.
+    const V6_REDUCED = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
     const V6 = (() => {
         const WORLD = WORLD_SIZE, SEA_LVL = SEA, ELEV = 340;
         // Спуск рельефа у кромки карты: последние EDGE_FADE метров уходят под воду на EDGE_DROP.
@@ -14609,7 +15094,8 @@ window.__PAINTED_ANIMALS = {"deer_a": "data:image/png;base64,iVBORw0KGgoAAAANSUh
             craft: 'hammer', tool: 'hammer', study: 'bulb', trade: 'coin', heal: 'cross',
             patrol: 'shield', deliver: 'crate', play: 'ball', home: 'house', wander: 'steps',
             drink: 'drop', fish: 'fish', swim: 'wave', share: 'hands', council: 'crowd',
-            firefight: 'flame', rescue: 'stretch', workday: 'pick', festival: 'flag'
+            firefight: 'flame', rescue: 'stretch', workday: 'pick', festival: 'flag',
+            crime: 'mask', pursue: 'chase', prison: 'bars', victim: 'bruise', wanted: 'alert'
         };
 
         function drawActionBadge(g, act, col) {
@@ -14747,6 +15233,59 @@ window.__PAINTED_ANIMALS = {"deer_a": "data:image/png;base64,iVBORw0KGgoAAAANSUh
                     g.quadraticCurveTo(cx, cy - 14, cx + 10, cy - 8);
                     g.lineTo(cx + 10, cy + 1);
                     g.quadraticCurveTo(cx, cy - 2, cx - 9, cy + 2); g.closePath(); g.fill();
+                    break;
+                case 'mask':
+                    // идёт на преступление: полумаска с прорезями и завязками
+                    g.beginPath();
+                    g.moveTo(cx - 11, cy - 4);
+                    g.quadraticCurveTo(cx, cy + 2, cx + 11, cy - 4);
+                    g.quadraticCurveTo(cx + 9, cy + 10, cx, cy + 11);
+                    g.quadraticCurveTo(cx - 9, cy + 10, cx - 11, cy - 4);
+                    g.closePath(); g.stroke();
+                    g.lineWidth = 1.6;
+                    g.beginPath(); g.moveTo(cx - 11, cy - 4); g.lineTo(cx - 15, cy - 8); g.stroke();
+                    g.beginPath(); g.moveTo(cx + 11, cy - 4); g.lineTo(cx + 15, cy - 8); g.stroke();
+                    g.fillStyle = ink;
+                    g.beginPath(); g.ellipse(cx - 4.4, cy + 1, 2.2, 1.5, -0.22, 0, 6.3); g.fill();
+                    g.beginPath(); g.ellipse(cx + 4.4, cy + 1, 2.2, 1.5, 0.22, 0, 6.3); g.fill();
+                    break;
+                case 'chase':
+                    // погоня: две бегущие фигурки, у передней — тревожный штрих
+                    g.lineWidth = 2.2;
+                    g.beginPath(); g.arc(cx - 7, cy - 8, 3.0, 0, 6.3); g.fill();
+                    g.beginPath(); g.moveTo(cx - 7, cy - 5); g.lineTo(cx - 3, cy + 3); g.stroke();
+                    g.beginPath(); g.moveTo(cx - 3, cy + 3); g.lineTo(cx - 9, cy + 11); g.stroke();
+                    g.beginPath(); g.moveTo(cx - 3, cy + 3); g.lineTo(cx + 2, cy + 10); g.stroke();
+                    g.beginPath(); g.arc(cx + 6, cy - 9, 2.6, 0, 6.3); g.fill();
+                    g.beginPath(); g.moveTo(cx + 6, cy - 6); g.lineTo(cx + 10, cy + 1); g.stroke();
+                    g.beginPath(); g.moveTo(cx + 10, cy + 1); g.lineTo(cx + 15, cy + 8); g.stroke();
+                    g.beginPath(); g.moveTo(cx + 10, cy + 1); g.lineTo(cx + 5, cy + 9); g.stroke();
+                    break;
+                case 'bars':
+                    // тюрьма: четыре прута за перекладинами
+                    g.lineWidth = 2.6;
+                    g.beginPath(); g.moveTo(cx - 12, cy - 10); g.lineTo(cx + 12, cy - 10); g.stroke();
+                    g.beginPath(); g.moveTo(cx - 12, cy + 11); g.lineTo(cx + 12, cy + 11); g.stroke();
+                    g.lineWidth = 2.2;
+                    for (let i = -1; i <= 1; i++) {
+                        g.beginPath(); g.moveTo(cx + i * 7.5, cy - 10); g.lineTo(cx + i * 7.5, cy + 11); g.stroke();
+                    }
+                    break;
+                case 'bruise':
+                    // пострадавший: повязка крест-накрест на щеке и капля
+                    g.lineWidth = 2.4;
+                    g.beginPath(); g.moveTo(cx - 9, cy - 8); g.lineTo(cx + 9, cy + 6); g.stroke();
+                    g.beginPath(); g.moveTo(cx + 9, cy - 8); g.lineTo(cx - 9, cy + 6); g.stroke();
+                    g.beginPath(); g.moveTo(cx, cy + 11); g.quadraticCurveTo(cx + 3, cy + 15, cx, cy + 17); g.quadraticCurveTo(cx - 3, cy + 15, cx, cy + 11); g.fill();
+                    break;
+                case 'alert':
+                    // в розыске: восклицательный знак в рамке-мишени
+                    g.lineWidth = 2.8;
+                    g.beginPath(); g.moveTo(cx, cy - 10); g.lineTo(cx, cy + 3); g.stroke();
+                    g.beginPath(); g.arc(cx, cy + 9, 2.0, 0, 6.3); g.fill();
+                    g.lineWidth = 1.8;
+                    g.beginPath(); g.arc(cx, cy, 15, -2.60, -0.55); g.stroke();
+                    g.beginPath(); g.arc(cx, cy, 15, 0.55, 2.60); g.stroke();
                     break;
                 default:
                     g.beginPath(); g.arc(cx, cy, 7, 0, 6.3); g.stroke();
@@ -14946,7 +15485,8 @@ window.__PAINTED_ANIMALS = {"deer_a": "data:image/png;base64,iVBORw0KGgoAAAANSUh
                 }
                 rec.sp.position.set(ex + offX, ey + 1.5 + lift * 1.5 + H + sc * 0.62 + bob, ez + offZ);
                 const st = (typeof ST !== 'undefined' && ST[k]) || null;
-                const pulse = st && st.pulse ? 1 + 0.08 * Math.sin(sim.tickCount * 0.22) : 1;
+                const pulse = (st && st.pulse && !V6_REDUCED) ? 1 + 0.08 * Math.sin(sim.tickCount * 0.22) : 1;
+                if (st && st.pulse) V._lastPulse = pulse;   // для автотеста «без движения»
                 // вблизи значок крупнее, но при большой толпе мельче — чтобы не слипались
                 const crowd = 1 / (1 + Math.max(0, sim.people.length - 30) * 0.006);
                 rec.sp.scale.set(sc * pulse * crowd, sc * pulse * crowd, 1);
@@ -15110,7 +15650,7 @@ window.__PAINTED_ANIMALS = {"deer_a": "data:image/png;base64,iVBORw0KGgoAAAANSUh
             if (!sel) { V.ring.visible = false; V.line.visible = false; return; }
             const ex = sel.x, ez = sel.y, ey = elevAt(ex, ez);
             V.ring.position.set(ex, ey + 1.6, ez);
-            const pulse = 1 + 0.16 * Math.sin(gfx.time * 6);
+            const pulse = V6_REDUCED ? 1 : 1 + 0.16 * Math.sin(gfx.time * 6);
             V.ring.scale.set(pulse, pulse, pulse);
             V.ring.material.color.set(sel === sp ? (sim.war?.active ? 0xfbbf24 : 0x38bdf8) : 0xfbbf24);
             V.ring.visible = true;
@@ -15476,6 +16016,8 @@ window.__PAINTED_ANIMALS = {"deer_a": "data:image/png;base64,iVBORw0KGgoAAAANSUh
             // отладка (только чтение): сцена и вода — для замеров тумана/прозрачности
             get scene() { return V.scene; },
             get camera() { return V.camera; },
+            // последний пульс значка: 1.0 при prefers-reduced-motion (автотест)
+            get lastPulse() { return V._lastPulse || 1; },
             elevAt: (x, y) => elevAt(x, y),
             get water() { return V.water; },
             get depthProfile() {

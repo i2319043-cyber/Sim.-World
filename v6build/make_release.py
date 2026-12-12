@@ -14,9 +14,10 @@ OUT = os.path.join(ROOT, "evolution_v6_lite_33.zip")
 
 TOP = ["evolution_sim_v6.html", "evolution_sim_v5.html", "REPORT_v6_3d.md", "HANDOFF.md"]
 DIST = ["evolution-world.apk"]   # готовый Android-пакет (dist/), md5 6d72f8cb…
-BUILD = ["engine.js", "build_v6.py", "make_release.py", "painted_manifest.js", "people_manifest.js",
+BUILD = ["engine.js", "build_v6.py", "make_release.py", "crimes.js", "factions.js",
+         "painted_manifest.js", "people_manifest.js",
          "animals_manifest.js", "splash_uri.txt", "three.min.js", "package.json", "package-lock.json"]
-QA_GLOB = ["qa/*.py", "qa/*contact*.png", "qa/v6_epoch_summary.txt", "qa/v6_tree_slopes.txt", "qa/v6_depth_check.txt", "qa/v6_badges_check.txt", "qa/v6_factions_check.txt"]
+QA_GLOB = ["qa/*.py", "qa/*contact*.png", "qa/v6_epoch_summary.txt", "qa/v6_tree_slopes.txt", "qa/v6_depth_check.txt", "qa/v6_badges_check.txt", "qa/v6_factions_check.txt", "qa/v6_crimes_check.txt"]
 
 
 def add(z, path, arc):

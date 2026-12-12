@@ -3,6 +3,8 @@
     // Мир строится из тех же heightAt/watKind, что и 2D: река, озёра, пруды,
     // болото и море на месте, дома и люди — рисованные билборды под углом.
     // =====================================================================
+    // prefers-reduced-motion: значки не пульсируют. Читаем один раз на старте.
+    const V6_REDUCED = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
     const V6 = (() => {
         const WORLD = WORLD_SIZE, SEA_LVL = SEA, ELEV = 340;
         // Спуск рельефа у кромки карты: последние EDGE_FADE метров уходят под воду на EDGE_DROP.
@@ -1284,7 +1286,8 @@
             craft: 'hammer', tool: 'hammer', study: 'bulb', trade: 'coin', heal: 'cross',
             patrol: 'shield', deliver: 'crate', play: 'ball', home: 'house', wander: 'steps',
             drink: 'drop', fish: 'fish', swim: 'wave', share: 'hands', council: 'crowd',
-            firefight: 'flame', rescue: 'stretch', workday: 'pick', festival: 'flag'
+            firefight: 'flame', rescue: 'stretch', workday: 'pick', festival: 'flag',
+            crime: 'mask', pursue: 'chase', prison: 'bars', victim: 'bruise', wanted: 'alert'
         };
 
         function drawActionBadge(g, act, col) {
@@ -1422,6 +1425,59 @@
                     g.quadraticCurveTo(cx, cy - 14, cx + 10, cy - 8);
                     g.lineTo(cx + 10, cy + 1);
                     g.quadraticCurveTo(cx, cy - 2, cx - 9, cy + 2); g.closePath(); g.fill();
+                    break;
+                case 'mask':
+                    // идёт на преступление: полумаска с прорезями и завязками
+                    g.beginPath();
+                    g.moveTo(cx - 11, cy - 4);
+                    g.quadraticCurveTo(cx, cy + 2, cx + 11, cy - 4);
+                    g.quadraticCurveTo(cx + 9, cy + 10, cx, cy + 11);
+                    g.quadraticCurveTo(cx - 9, cy + 10, cx - 11, cy - 4);
+                    g.closePath(); g.stroke();
+                    g.lineWidth = 1.6;
+                    g.beginPath(); g.moveTo(cx - 11, cy - 4); g.lineTo(cx - 15, cy - 8); g.stroke();
+                    g.beginPath(); g.moveTo(cx + 11, cy - 4); g.lineTo(cx + 15, cy - 8); g.stroke();
+                    g.fillStyle = ink;
+                    g.beginPath(); g.ellipse(cx - 4.4, cy + 1, 2.2, 1.5, -0.22, 0, 6.3); g.fill();
+                    g.beginPath(); g.ellipse(cx + 4.4, cy + 1, 2.2, 1.5, 0.22, 0, 6.3); g.fill();
+                    break;
+                case 'chase':
+                    // погоня: две бегущие фигурки, у передней — тревожный штрих
+                    g.lineWidth = 2.2;
+                    g.beginPath(); g.arc(cx - 7, cy - 8, 3.0, 0, 6.3); g.fill();
+                    g.beginPath(); g.moveTo(cx - 7, cy - 5); g.lineTo(cx - 3, cy + 3); g.stroke();
+                    g.beginPath(); g.moveTo(cx - 3, cy + 3); g.lineTo(cx - 9, cy + 11); g.stroke();
+                    g.beginPath(); g.moveTo(cx - 3, cy + 3); g.lineTo(cx + 2, cy + 10); g.stroke();
+                    g.beginPath(); g.arc(cx + 6, cy - 9, 2.6, 0, 6.3); g.fill();
+                    g.beginPath(); g.moveTo(cx + 6, cy - 6); g.lineTo(cx + 10, cy + 1); g.stroke();
+                    g.beginPath(); g.moveTo(cx + 10, cy + 1); g.lineTo(cx + 15, cy + 8); g.stroke();
+                    g.beginPath(); g.moveTo(cx + 10, cy + 1); g.lineTo(cx + 5, cy + 9); g.stroke();
+                    break;
+                case 'bars':
+                    // тюрьма: четыре прута за перекладинами
+                    g.lineWidth = 2.6;
+                    g.beginPath(); g.moveTo(cx - 12, cy - 10); g.lineTo(cx + 12, cy - 10); g.stroke();
+                    g.beginPath(); g.moveTo(cx - 12, cy + 11); g.lineTo(cx + 12, cy + 11); g.stroke();
+                    g.lineWidth = 2.2;
+                    for (let i = -1; i <= 1; i++) {
+                        g.beginPath(); g.moveTo(cx + i * 7.5, cy - 10); g.lineTo(cx + i * 7.5, cy + 11); g.stroke();
+                    }
+                    break;
+                case 'bruise':
+                    // пострадавший: повязка крест-накрест на щеке и капля
+                    g.lineWidth = 2.4;
+                    g.beginPath(); g.moveTo(cx - 9, cy - 8); g.lineTo(cx + 9, cy + 6); g.stroke();
+                    g.beginPath(); g.moveTo(cx + 9, cy - 8); g.lineTo(cx - 9, cy + 6); g.stroke();
+                    g.beginPath(); g.moveTo(cx, cy + 11); g.quadraticCurveTo(cx + 3, cy + 15, cx, cy + 17); g.quadraticCurveTo(cx - 3, cy + 15, cx, cy + 11); g.fill();
+                    break;
+                case 'alert':
+                    // в розыске: восклицательный знак в рамке-мишени
+                    g.lineWidth = 2.8;
+                    g.beginPath(); g.moveTo(cx, cy - 10); g.lineTo(cx, cy + 3); g.stroke();
+                    g.beginPath(); g.arc(cx, cy + 9, 2.0, 0, 6.3); g.fill();
+                    g.lineWidth = 1.8;
+                    g.beginPath(); g.arc(cx, cy, 15, -2.60, -0.55); g.stroke();
+                    g.beginPath(); g.arc(cx, cy, 15, 0.55, 2.60); g.stroke();
                     break;
                 default:
                     g.beginPath(); g.arc(cx, cy, 7, 0, 6.3); g.stroke();
@@ -1621,7 +1677,8 @@
                 }
                 rec.sp.position.set(ex + offX, ey + 1.5 + lift * 1.5 + H + sc * 0.62 + bob, ez + offZ);
                 const st = (typeof ST !== 'undefined' && ST[k]) || null;
-                const pulse = st && st.pulse ? 1 + 0.08 * Math.sin(sim.tickCount * 0.22) : 1;
+                const pulse = (st && st.pulse && !V6_REDUCED) ? 1 + 0.08 * Math.sin(sim.tickCount * 0.22) : 1;
+                if (st && st.pulse) V._lastPulse = pulse;   // для автотеста «без движения»
                 // вблизи значок крупнее, но при большой толпе мельче — чтобы не слипались
                 const crowd = 1 / (1 + Math.max(0, sim.people.length - 30) * 0.006);
                 rec.sp.scale.set(sc * pulse * crowd, sc * pulse * crowd, 1);
@@ -1785,7 +1842,7 @@
             if (!sel) { V.ring.visible = false; V.line.visible = false; return; }
             const ex = sel.x, ez = sel.y, ey = elevAt(ex, ez);
             V.ring.position.set(ex, ey + 1.6, ez);
-            const pulse = 1 + 0.16 * Math.sin(gfx.time * 6);
+            const pulse = V6_REDUCED ? 1 : 1 + 0.16 * Math.sin(gfx.time * 6);
             V.ring.scale.set(pulse, pulse, pulse);
             V.ring.material.color.set(sel === sp ? (sim.war?.active ? 0xfbbf24 : 0x38bdf8) : 0xfbbf24);
             V.ring.visible = true;
@@ -2151,6 +2208,8 @@
             // отладка (только чтение): сцена и вода — для замеров тумана/прозрачности
             get scene() { return V.scene; },
             get camera() { return V.camera; },
+            // последний пульс значка: 1.0 при prefers-reduced-motion (автотест)
+            get lastPulse() { return V._lastPulse || 1; },
             elevAt: (x, y) => elevAt(x, y),
             get water() { return V.water; },
             get depthProfile() {

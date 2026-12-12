@@ -148,6 +148,54 @@ sub("css", "</head>", css)
 sub("vignette", '<canvas id="worldCanvas"></canvas>', '<canvas id="worldCanvas"></canvas>\n    <div id="vignette3d"></div>\n    <div id="flash3d"></div>')
 sub("splashArt", '<canvas id="splashCanvas"></canvas>', '<canvas id="splashCanvas"></canvas>\n        <div id="splashArt"></div>')
 
+# ---------- 3a) ПРЕСТУПЛЕНИЯ КАК ДЕЙСТВИЕ В МИРЕ ----------
+# Ставим сразу после psyTheft: там уже есть relGet/recordPersonCausalEvent,
+# а наше преступление их использует. Вставляем ПЕРЕД блоком фракций, чтобы
+# facTick/кражи и crimeWorldTick сосуществовали.
+CRIMES = io.open(os.path.join(os.path.dirname(__file__), "crimes.js"), encoding="utf-8").read()
+sub("crimes-def", "    function psyMeet(p, q, kind) {", CRIMES + "    function psyMeet(p, q, kind) {")
+
+# шаг преступления в жизни: подход и сцена идут через lifeStep
+sub("crimes-lifestep",
+    "        if (--L.t <= 0) lifeFinish(p, adult, L);",
+    "        if (p.crime) { crimeLifeTick(p, L); return; }\n"
+    "        if (--L.t <= 0) lifeFinish(p, adult, L);")
+
+# «pursue» — погоня стражи: не прерывается голодом, как crime
+sub("crimes-lifelabel",
+    "        drink: 'Пьёт воду из реки', fish: 'Рыбачит на пруду', swim: 'Купается'",
+    "        drink: 'Пьёт воду из реки', fish: 'Рыбачит на пруду', swim: 'Купается',\n"
+    "        crime: 'Идёт на преступление', pursue: 'Гонится за преступником'")
+
+sub("crimes-lifeaction",
+    "        drink: 'eat', fish: 'work', swim: 'rest' };",
+    "        drink: 'eat', fish: 'work', swim: 'rest', crime: 'crime', pursue: 'law' };")
+
+# гвардия и знать: преступления не прерывают сцену, но сон — да
+sub("crimes-interrupt",
+    "        if (sunNow() < -0.45 || p.energy < 12 || (p.hunger > 85 && L.act !== 'deliver') || (sim.weather === 'Шторм' && L.act !== 'deliver' && L.act !== 'home')) lifeAbort(p, L, false);",
+    "        if (L.act === 'crime' || L.act === 'pursue') {\n"
+    "            if (p.energy < 6) { if (p.crime) crimeAbort(p, 'выдохся'); else lifeAbort(p, L, false); }\n"
+    "            return;                 // сцену не рвём серединой\n"
+    "        }\n"
+    "        if (sunNow() < -0.45 || p.energy < 12 || (p.hunger > 85 && L.act !== 'deliver') || (sim.weather === 'Шторм' && L.act !== 'deliver' && L.act !== 'home')) lifeAbort(p, L, false);")
+
+# в жизни преступник не должен тут же решать «а не пойти ли мне поесть» — crime-finish
+sub("crimes-finish",
+    "            case 'court': lifeCourtOutcome(p, L); break;",
+    "            case 'court': lifeCourtOutcome(p, L); break;\n"
+    "            case 'crime': crimeAbort(p, 'прервался'); break;\n"
+    "            case 'pursue': break;")
+
+# решение: преступление выбирается как отдельный шанс, а не по таблице действий
+sub("crimes-decide",
+    "        const low = lifeLowStock(pop, si), foodRole = FOOD_ROLES.includes(p.role);",
+    "        // криминал: не каждый тик, но именно этот человек может пойти на дело\n"
+    "        if (adult && p.hp > 0 && p.legalStatus !== 'В тюрьме' && !p.crime && tick >= (p.crimeCool || 0)) {\n"
+    "            if (Math.random() < 0.22 && crimePropensity(p) > 0.3) { if (crimeBegin(p)) return; }\n"
+    "        }\n"
+    "        const low = lifeLowStock(pop, si), foodRole = FOOD_ROLES.includes(p.role);")
+
 # ---------- 3b) ФРАКЦИИ, ПАРТИИ, ГРУППЫ, КЛАНЫ ----------
 # Вставляем сразу после psyTick: там уже есть все вспомогательные функции
 # (relGet, isRelative, psyImpulse, recordPersonCausalEvent), на которые
@@ -371,6 +419,91 @@ sub("slope-undergrowth",
 
 # ---------- 7) пересборка мира при готовности ----------
 sub("ready-hook", "gfx.ready = true;", "gfx.ready = true; if (window.__V6 && window.__V6.rebuild) window.__V6.rebuild();")
+
+# стражи гонятся и мир рожает преступников — в общий тик
+sub("crimes-worldtick",
+    "                if (sim.tickCount % 120 === 0 && i === 0) { try { facTick(); } catch (e) { console.error('фракции:', e); } }",
+    "                if (sim.tickCount % 120 === 0 && i === 0) { try { facTick(); } catch (e) { console.error('фракции:', e); } }\n"
+    "                if (sim.tickCount % 600 === 0 && i === 0) { try { crimeWorldTick(); } catch (e) { console.error('преступления:', e); } }")
+
+
+# ---------- 3g) статусы преступления в personStatus ----------
+# Якорь "if (p.hp < 30) return ST.hurt;" не встречается: в v5 эта строка уже
+# с отступом иначе. Правим по точной строке целиком.
+sub("crimes-status",
+    "    function personStatus(p) {\n        const L = p.life || {}, tick = sim.tickCount, adult = isAdult(p);\n        if (p.hp < 30) return ST.hurt;",
+    "    function personStatus(p) {\n        const L = p.life || {}, tick = sim.tickCount, adult = isAdult(p);\n"
+    "        // тюрьма, жертва и побег видны над головой раньше всего прочего\n"
+    "        if (p.legalStatus === 'В тюрьме') return ST.prison;\n"
+    "        if ((p.crimeVictimUntil || 0) > tick) return ST.victim;\n"
+    "        if (p.wanted > 0 && L.act === 'flee') return ST.wanted;\n"
+    "        if (p.hp < 30) return ST.hurt;")
+
+# ---------- 3h) новые состояния ST: преступление, погоня, тюрьма ----------
+# Правка выше не сработала (якорь `const ST_BY_ACT = { eat: 'eat',` встречается,
+# но вставка шла ДО определения ST_BY_ACT и молча не применилась). Вставляем
+# здесь, перед personStatus, где ST уже есть.
+sub("crimes-st",
+    "    const ST_BY_ACT = { eat: 'eat', eatcarry: 'eat',",
+    "    // Преступление, погоня и тюрьма — состояния того же класса, что и дела:\n"
+    "    // их видно над головой, а не только в таблице.\n"
+    "    Object.assign(ST, {\n"
+    "        crime:  { k: 'crime',  g: 'X', c: '#7c3aed', t: 'Идёт на преступление', pulse: 1 },\n"
+    "        pursue: { k: 'pursue', g: '!', c: '#2563eb', t: 'Гонится за преступником', pulse: 1 },\n"
+    "        prison: { k: 'prison', g: '||', c: '#475569', t: 'Под стражей' },\n"
+    "        victim: { k: 'victim', g: 'v', c: '#be123c', t: 'Пострадал(а)', pulse: 1 },\n"
+    "        wanted: { k: 'wanted', g: '!', c: '#e11d48', t: 'В розыске', pulse: 1 }\n"
+    "    });\n"
+    "    const ST_BY_ACT = { eat: 'eat', eatcarry: 'eat',")
+
+sub("crimes-stbyact",
+    "        drink: 'drink', fish: 'fish', swim: 'swim' };",
+    "        drink: 'drink', fish: 'fish', swim: 'swim', crime: 'crime', pursue: 'pursue' };")
+
+# ---------- 3i) погоня догоняет живую цель, а не точку ----------
+sub("crimes-pursue-follow",
+    "        if ((L.act === 'hunt' || L.act === 'court' || L.act === 'social' || L.act === 'share') && (tick + (p.age | 0)) % 20 === 0) {",
+    "        if (L.act === 'pursue') {\n"
+    "            // догоняем живую цель, а не точку: преступник не стоит на месте\n"
+    "            const lead = p.crimeLead;\n"
+    "            const t = lead && sim.people.find((q) => q.id === lead.suspectId);\n"
+    "            if (!t) { lifeAbort(p, L, false); p.crimeLead = null; return; }\n"
+    "            L.x = t.x; L.y = t.y;\n"
+    "        }\n"
+    "        if ((L.act === 'hunt' || L.act === 'court' || L.act === 'social' || L.act === 'share') && (tick + (p.age | 0)) % 20 === 0) {")
+
+# ---------- 3j) стража думает каждый тик, ещё до early-return из lifeWalk ----------
+sub("crimes-guardtick-top",
+    "        if ((sim.tickCount + idx) % 40 === 0) lifeInterrupt(p, L);",
+    "        if ((sim.tickCount + idx) % 40 === 0) lifeInterrupt(p, L);\n"
+    "        // Погоня не должна ждать: lifeWalk делает return, и хук ниже него\n"
+    "        // просто не выполнялся, пока стражник шёл. Проверяем до ходьбы.\n"
+    "        if (p.crimeLead && (p.role || '').includes('Страж')) crimeGuardTick(p);")
+
+# ---------- 3k) в карточке жителя — срок, розыск, жертва ----------
+sub("crimes-cardhtml",
+    "            ${econCardHtml(p)}",
+    "            ${crimeCardHtml(p)}${econCardHtml(p)}")
+
+sub("crimes-cardhtml-def",
+    "    function econCardHtml(p) {",
+    "    // Преступление видно не только в хронике: срок, розыск и след жертвы —\n"
+    "    // в карточке выбранного жителя.\n"
+    "    function crimeCardHtml(p) {\n"
+    "        const inPrison = p.legalStatus === 'В тюрьме';\n"
+    "        const wanted = p.wanted || 0;\n"
+    "        const victim = (p.crimeVictimUntil || 0) > sim.tickCount;\n"
+    "        if (!inPrison && wanted < 0.5 && !victim) return '';\n"
+    "        const rows = [];\n"
+    "        if (inPrison) rows.push(`<div>Срок: <b class=\"text-slate-200\">ещё ${Math.max(0, (p.prisonTicks || 0) / DAY_TICKS).toFixed(1)} дн.</b> · <span class=\"text-slate-400\">под стражей</span></div>`);\n"
+    "        if (wanted >= 0.5) rows.push(`<div>Розыск: <b class=\"text-rose-300\">${wanted.toFixed(1)} / 10</b> · ${wanted > 6 ? 'стражники ищут' : 'под подозрением'}</div>`);\n"
+    "        if (victim) rows.push(`<div>Пострадал(а) от <b class=\"text-rose-300\">${(p.crimeVictimBy && (sim.people.find((q) => q.id === p.crimeVictimBy) || {}).name) || 'нападения'}</b></div>`);\n"
+    "        const last = (p.crimeHistory || []).slice(-1)[0];\n"
+    "        if (last) rows.push(`<div class=\"text-slate-400\">Последнее дело: ${CRIME_KINDS[last.kind] ? CRIME_KINDS[last.kind].t : last.kind}</div>`);\n"
+    "        return `<div class=\"rounded-lg bg-rose-900/25 border border-rose-400/25 p-1.5 text-[10px] space-y-0.5\">\n"
+    "            <div class=\"font-semibold text-rose-300\">\u2696\ufe0f Право и преступление</div>${rows.join('')}</div>`;\n"
+    "    }\n"
+    "    function econCardHtml(p) {")
 
 io.open(OUT, "w", encoding="utf-8").write(s)
 print("правок:", n, "| размер:", round(len(s) / 1024), "КБ | md5:", hashlib.md5(s.encode("utf-8")).hexdigest())
