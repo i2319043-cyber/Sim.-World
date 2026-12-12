@@ -31,11 +31,22 @@
     };
     // Порядок наказаний: чем тяжелее, тем дольше суд и тем выше розыск.
     const CRIME_ORDER = ['theft', 'burglary', 'mugging', 'assault', 'rape', 'murder'];
+    // Кровная месть — не преступление из корысти, а расплата. Отдельный
+    // «вид», чтобы не путать статистику и чтобы у неё была своя формулировка.
+    const CRIME_VENDETTA = {
+        k: 'vendetta', ic: '🩸', name: 'кровная месть', w: 0, min: 0, weight: 0, dur: 60,
+        needClose: 18, needWeapon: 0, consent: false, adultsOnly: true
+    };
+    const crimeKind = (k) => (k === 'vendetta' ? CRIME_VENDETTA : CRIME_KINDS[k]) || CRIME_KINDS.theft;
 
     function crimeInit() {
         if (!Array.isArray(sim.crimeLog)) sim.crimeLog = [];
         if (!sim.crimeStats) sim.crimeStats = { theft: 0, burglary: 0, mugging: 0, assault: 0, rape: 0, murder: 0 };
         if (sim.crimeEffects === undefined) sim.crimeEffects = [];
+        if (!Array.isArray(sim.prisoners)) sim.prisoners = [];
+        // Убитые уходят из sim.people на cullDead — а родне нужен сам факт
+        // смерти и виновник. Держим короткий список последних убитых.
+        if (!Array.isArray(sim.crimeDead)) sim.crimeDead = [];
     }
 
     // Насколько человек вообще склонен к преступлению прямо сейчас.
@@ -168,8 +179,9 @@
         const C = p.crime;
         if (!C) return;
         const P = sim.people.find((q) => q.id === C.targetId);
-        const K = CRIME_KINDS[C.kind];
+        const K = crimeKind(C.kind);
         if (!P || P.hp <= 0) { crimeAbort(p, 'жертва ушла'); return; }
+        if (C.kind === 'vendetta') { crimeVendettaScene(p, P); return; }
         const armed = (p.weaponTier || 1) >= 2 || p.tool > 0;
         const d = Math.hypot(P.x - p.x, P.y - p.y);
         // замах не получился: жертва далеко или убежала
@@ -243,15 +255,23 @@
         if (sim.crimeEffects.length > 24) sim.crimeEffects.shift();
         // личное дело преступника: в карточке видно последнее дело
         if (!Array.isArray(p.crimeHistory)) p.crimeHistory = [];
+        p.lastCrimeKind = C.kind;
         p.crimeHistory.push({ kind: C.kind, target: P.name, tick: sim.tickCount, result });
         if (p.crimeHistory.length > 6) p.crimeHistory.shift();
         C.stage = witnesses.length && Math.random() < 0.75 ? 'flee' : 'done';
         C.done = sim.tickCount;
-        const str = `${CRIME_KINDS[C.kind].ic} ${p.name} — ${CRIME_KINDS[C.kind].name}: ${P.name} (${result})${witnesses.length ? `, видели ${witnesses.length}` : ' без свидетелей'}.`;
+        const str = `${crimeKind(C.kind).ic} ${p.name} — ${crimeKind(C.kind).name}: ${P.name} (${result})${witnesses.length ? `, видели ${witnesses.length}` : ' без свидетелей'}.`;
         addChronicle(str);
         if (C.kind === 'murder' && P.hp <= 0) {
             addChronicle(`🗡️ ${P.name} убит(а). Община ищет ${p.name}.`);
         }
+        // След для родни: у погибшего не останется памяти, поэтому виновника
+        // записываем прямо в тело — с этого растёт кровная месть.
+        if (P.hp <= 0) {
+            P.killedBy = p.id;
+            crimeRememberDead(P, p);
+        }
+        P.lastCrimeBy = p.id;
         if (witnesses.length && Math.random() < 0.8) crimeReport(p, witnesses);
         if (C.stage === 'flee') { p.crimeCool = sim.tickCount + DAY_TICKS * 2; lifeFlee(p, p.life || lifeInit(p)); }
         p.crime = null;
@@ -334,6 +354,9 @@
         if (p.life) p.life.act = 'idle';
         if (!sim.prison) sim.prison = { n: 0 };
         sim.prison.n = (sim.prison.n || 0) + 1;
+        // Пойманного ждёт не приговор по шаблону, а суд: срок считает crimeCourt
+        // на следующем шаге мира. Здесь только «под стражей».
+        p.prisonTicks = DAY_TICKS * 2;
         const home = lifeBuilding('prison');
         p.x = home.x + 18; p.y = home.y + 22;
         recordPersonCausalEvent(p, 20, `${guard.name} арестовал(а) меня`, guard.name, 9.2);
@@ -343,6 +366,157 @@
         crimeLog({ kind: 'arrest', actor: p.id, actorName: p.name, target: guard.id, targetName: guard.name,
             stage: 'задержание', result: 'в тюрьме', place: { x: Math.round(p.x), y: Math.round(p.y) } });
         playSoftSound('alert');
+    }
+
+    // Убитый остаётся в коротком списке (id, имя, родня): по нему родня
+    // узнаёт о смерти и решает мстить.
+    function crimeRememberDead(P, killer) {
+        crimeInit();
+        sim.crimeDead.unshift({ id: P.id, name: P.name, by: killer ? killer.id : null,
+            byName: killer ? killer.name : '—', parents: (P.parents || []).slice(),
+            kinIds: sim.people.filter((q) => isRelative(q, P)).map((q) => q.id), tick: sim.tickCount });
+        if (sim.crimeDead.length > 12) sim.crimeDead.pop();
+        return sim.crimeDead[0];
+    }
+
+    // ---- Сцена кровной мести -------------------------------------------
+    // Мститель и убийца стоят рядом. Исход решает не «бросок кубика», а то,
+    // кто из них сильнее сейчас: мститель часто проигрывает и сам получает
+    // рану, а убийца может погибнуть. В любом случае это запомнят все.
+    function crimeVendettaScene(p, P) {
+        const C = p.crime;
+        if (!C) return;
+        if (Math.hypot(P.x - p.x, P.y - p.y) > 40) { crimeAbort(p, 'убийца ушёл'); return; }
+        // Убийца может спать: месть его разбудит. Иначе мститель стоял у дома
+        // всю ночь, а сцена не начиналась (найдено замером траектории).
+        if (P.life && (P.life.act === 'sleep' || P.life.walk)) {
+            P.life.act = 'idle'; P.life.walk = false; P.life.t = 0;
+            psyImpulse(P, 'fear', 40); psyImpulse(P, 'anger', 20);
+        }
+        const witnesses = crimeNearbyWitnesses(p, P.x, P.y, 180);
+        const pPow = (p.hp || 0) * 0.5 + ((p.tr && p.tr.courage) || 0.5) * 50 + (p.tool > 0 ? 25 : 0);
+        const qPow = (P.hp || 0) * 0.55 + ((P.tr && P.tr.courage) || 0.5) * 50 + (P.tool > 0 ? 30 : 0) + 20;
+        const win = pPow + Math.random() * 45 > qPow;
+        let result;
+        if (win) {
+            P.hp = 0;
+            result = 'отомстил(а)';
+        } else {
+            p.hp = Math.max(1, (p.hp || 50) - (25 + Math.round(Math.random() * 25)));
+            P.hp = Math.max(1, (P.hp || 50) - 20);
+            result = 'месть не удалась, сам(а) ранен(а)';
+        }
+        p.kinVendetta = [];                    // счёт закрыт, клятва снята
+        crimeLog({ kind: 'vendetta', actor: p.id, actorName: p.name, target: P.id, targetName: P.name,
+            stage: 'сцена', place: { x: Math.round(P.x), y: Math.round(P.y) }, result,
+            witnesses: witnesses.length });
+        sim.crimeEffects.push({ x: P.x, y: P.y, kind: 'vendetta', t: sim.tickCount, life: 1 });
+        if (sim.crimeEffects.length > 24) sim.crimeEffects.shift();
+        if (P.hp <= 0) {
+            P.killedBy = p.id;
+            crimeRememberDead(P, p);
+            addChronicle(`🩸 ${p.name} отомстил(а) ${P.name}. Кровь за кровь.`);
+            addChronicle(`🕯️ ${P.name} убит(а) в кровной мести. Посёлок затих.`);
+        } else {
+            addChronicle(`🩸 ${p.name} напал(а) на ${P.name} из кровной мести — не вышло, оба ранены.`);
+        }
+        for (const w of witnesses) {
+            if (!w || w === P || w === p) continue;
+            recordPersonCausalEvent(w, 18, `Видел(а) кровную месть: ${p.name} → ${P.name}`, p.name, 9.4);
+            psyImpulse(w, 'fear', 35);
+            const rw = relGet(w, p.id, true); rw.a = Math.max(-100, rw.a - 25);
+        }
+        // после мести человек сам в розыске: его теперь тоже будут искать
+        p.wanted = Math.min(10, (p.wanted || 0) + 4);
+        p.crime = null;
+        p.crimeCool = sim.tickCount + DAY_TICKS * 3;
+        if (p.life) p.life.act = 'idle';
+        const g = sim.people.find((q) => (q.role || '').includes('Страж') && q.hp > 0);
+        if (g) g.crimeLead = { suspectId: p.id, until: sim.tickCount + DAY_TICKS * 1.5, kind: 'murder' };
+    }
+
+    // ---- Суд: срок решает сход, а не константа -------------------------
+    // Раньше все получали ровно 2 дня независимо от тяжести. Теперь суд
+    // смотрит на само дело и на то, как человека знают: убийство — до 12 дней,
+    // кража — до 3; уважаемого человека с хорошей репутацией судят мягче,
+    // а при повторном деле — строже. На суде могут вступиться родные жертвы.
+    function crimeCourt(judge, x) {
+        if (!x || x.legalStatus !== 'В тюрьме') return null;
+        const K = CRIME_KINDS[x.lastCrimeKind] || CRIME_KINDS.theft;
+        let days = 2 + K.w * 1.6;
+        const rep = Math.max(0, Math.min(100, x.rep || 50));
+        days *= rep > 70 ? 0.6 : rep > 45 ? 0.85 : rep < 20 ? 1.35 : 1;
+        const prev = (x.crimeHistory || []).length;
+        if (prev >= 3) days *= 1.3;
+        // тюрьма + 1 день за убийство: это не «просто преступление»
+        if (x.lastCrimeKind === 'murder') days += 2;
+        days = Math.max(1, Math.round(days));
+        x.prisonTicks = DAY_TICKS * days;
+        x.courtDays = days;
+        recordPersonCausalEvent(x, 20, `Суд: ${days} дн. за ${K.name}`, judge ? judge.name : 'Сход', 9.3);
+        psyImpulse(x, K.w >= 3 ? 'fear' : 'shame', K.w >= 3 ? 25 : 15);
+        const victim = (x.crimeHistory || []).slice(-1)[0];
+        addChronicle(`⚖️ Сход судил ${x.name} за ${K.name}${victim ? ` (${victim.target})` : ''}: ${days} дн. ` +
+            `под стражей${rep > 70 ? ', срок смягчён за прежние заслуги' : ''}.`);
+        crimeLog({ kind: 'court', actor: x.id, actorName: x.name, target: judge ? judge.id : null,
+            targetName: judge ? judge.name : 'Сход', stage: 'суд', result: `${days} дн.`, place: { x: Math.round(x.x), y: Math.round(x.y) } });
+        if (x.courtDays >= 4) {
+            // тяжело: родня жертвы может потребовать большего
+            crimeKinVengeance(x);
+        }
+        return { days };
+    }
+
+    // ---- Кровная месть: родня жертвы идёт за убийцей -------------------
+    // Убийство не заканчивается смертью жертвы: брат, муж или сын помнит и
+    // через некоторое время идёт мстить. Месть — не «убийство из корысти»,
+    // а расплата: у неё своя запись в летописи и свой след в памяти.
+    function crimeKinOf(victim) {
+        if (!victim) return null;
+        const id = victim.killedBy;
+        if (!id) return null;
+        return sim.people.find((q) => q.id === id && q.hp > 0) || null;
+    }
+
+    function crimeKinVengeance(killer) {
+        // кто из живых — родня убитого? Убитый мог уже уйти из sim.people
+        // через cullDead, поэтому смотрим ещё и в списке последних убитых.
+        crimeInit();
+        const dead = sim.crimeDead.find((q) => q.by === (killer && killer.id)) ||
+            sim.people.find((q) => q.hp <= 0 && q.killedBy === (killer && killer.id));
+        // Только живые: isRelative считает роднёй и самого убитого, и других
+        // умерших — раньше выбор падал на них и клятва молча не давалась.
+        const kin = dead ? sim.people.filter((q) => q.hp > 0 && q.id !== dead.id && isRelative(q, dead)) : [];
+        if (!kin.length) return false;
+        const r = kin[(Math.random() * kin.length) | 0];
+        if (!r || r.hp <= 0) return false;
+        if (!Array.isArray(r.kinVendetta)) r.kinVendetta = [];
+        if (r.kinVendetta.includes(killer.id)) return false;
+        r.kinVendetta.push(killer.id);
+        r.kinVendettaTick = sim.tickCount;
+        recordPersonCausalEvent(r, 8, `Поклялся(ась) отомстить ${killer.name} за ${dead.name}`, killer.name, 9.6);
+        psyImpulse(r, 'anger', 45); psyImpulse(r, 'resent', 40);
+        addChronicle(`🩸 ${r.name} поклялся(ась) отомстить ${killer.name} за ${dead.name}.`);
+        return true;
+    }
+
+    // Кто-то из родни мстит: идёт к убийце и решает дело силой. Не «магия
+    // из таблицы»: маршрут, сцена, исход — как у обычного дела.
+    function crimeVendettaTick(p) {
+        if (!p || !Array.isArray(p.kinVendetta) || !p.kinVendetta.length) return false;
+        if (p.hp <= 0 || p.crime || p.legalStatus === 'В тюрьме') return false;
+        const id = p.kinVendetta[0];
+        const killer = sim.people.find((q) => q.id === id && q.hp > 0);
+        if (!killer) { p.kinVendetta.shift(); return false; }
+        if (sim.tickCount - (p.kinVendettaTick || 0) < DAY_TICKS * 1.5) return false;
+        const L = p.life || lifeInit(p);
+        if (L.act === 'pursue') return true;              // уже в пути
+        const dest = { x: killer.x, y: killer.y };
+        p.crime = { kind: 'vendetta', stage: 'approach', targetId: killer.id, t: 0, started: sim.tickCount, witnessIds: [] };
+        lifeGo(p, L, 'pursue', dest, 400);
+        // идём как преступление — тем же хуком, что и обычное дело
+        p.crime.kind = 'vendetta';
+        return true;
     }
 
     // Тик: бежать за преступником, если стража получила донесение.
@@ -373,7 +547,18 @@
     function crimeLifeTick(p, L) {
         const C = p.crime;
         if (!C) return;
-        if (L.act !== 'crime' && L.act !== 'pursue') { crimeAbort(p, 'отвлёкся'); return; }
+        if (L.act !== 'crime' && L.act !== 'pursue' && C.kind !== 'vendetta') { crimeAbort(p, 'отвлёкся'); return; }
+        if (L.act !== 'crime' && L.act !== 'pursue') {
+            // Жизнь решает заново каждый тик и может увести человека с замысла
+            // (поиск пары, орудие). Раньше дело из-за этого молча бросалось.
+            // Возвращаем к цели, а сдаёмся только если она правда ушла.
+            const P0 = sim.people.find((q) => q.id === C.targetId);
+            if (!P0 || P0.hp <= 0) { crimeAbort(p, 'жертва ушла'); return; }
+            C.stall = (C.stall || 0) + 1;
+            if (C.stall > 400) { crimeAbort(p, 'отвлёкся'); return; }
+            lifeGo(p, L, 'pursue', C.kind === 'burglary' ? lifeHomePos(P0) : { x: P0.x, y: P0.y }, 400);
+            return;
+        }
         if (L.walk) return;                                    // ещё идёт
         C.t += 1;
         if (C.stage === 'approach') {
@@ -381,13 +566,17 @@
             if (!P || P.hp <= 0) { crimeAbort(p, 'жертва ушла'); return; }
             // если жертва отбежала — подойти заново
             const dest = C.kind === 'burglary' ? lifeHomePos(P) : { x: P.x, y: P.y };
-            if (Math.hypot(dest.x - p.x, dest.y - p.y) > (CRIME_KINDS[C.kind].needClose + 24)) {
+            // Подходить надо вплотную: раньше хватало needClose+24, и сцена
+            // запускалась за 30–50 единиц — «ударил издалека». Теперь порог
+            // вида плюс пара шагов, а не «где-то рядом».
+            const reach = crimeKind(C.kind).needClose + 4;
+            if (Math.hypot(dest.x - p.x, dest.y - p.y) > reach) {
                 lifeGo(p, L, 'crime', dest, 240);
-                if (C.t > 900) crimeAbort(p, 'не догнал(а)');
+                if (C.t > 1400) crimeAbort(p, 'не догнал(а)');
                 return;
             }
             C.stage = 'scene';
-            L.dur = CRIME_KINDS[C.kind].dur; L.t = L.dur;
+            L.dur = crimeKind(C.kind).dur; L.t = L.dur;
             return;
         }
         if (C.stage === 'scene') {
@@ -406,6 +595,7 @@
             if (p.prisonTicks <= 0) {
                 p.legalStatus = 'Законопослушный';
                 p.prisonTicks = 0;
+                p.courtTried = false;
                 p.x = lifeBuilding('prison').x + 30;
                 p.y = lifeBuilding('prison').y + 40;
                 psyImpulse(p, 'hope', 12);
@@ -413,9 +603,21 @@
                 addChronicle(`🚪 ${p.name} вышел(ла) на свободу.`);
             }
         }
+        // суд над пойманными: срок по делу, а не по шаблону
+        for (const x of sim.people) {
+            if (x.legalStatus !== 'В тюрьме' || x.courtTried) continue;
+            const judge = sim.people.find((q) => (q.role || '').includes('Страж') && q.hp > 0) ||
+                sim.people.find((q) => q.hp > 0 && isAdult(q)) || null;
+            crimeCourt(judge, x);
+            x.courtTried = true;
+        }
         // стражи идут по следу
         for (const g of sim.people) {
             if ((g.role || '').includes('Страж') && g.crimeLead) crimeGuardTick(g);
+        }
+        // кровная месть: родня сама решает, когда идти
+        for (const p of sim.people) {
+            if (p.hp > 0 && Array.isArray(p.kinVendetta) && p.kinVendetta.length) crimeVendettaTick(p);
         }
         // новые преступления: не чаще раза в полдня и не в голодном упадке
         if (sim.tickCount - (sim._lastCrimeTry || -1e9) < DAY_TICKS * 0.6) return;

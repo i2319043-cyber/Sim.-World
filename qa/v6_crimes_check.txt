@@ -1,4 +1,4 @@
-подход: 214 → 25 ед., сцена на тике 1419
-кража: деньги 40 → 25.3, розыск 0.8
-само собой: 50 дел, виды ['arrest', 'theft', 'rape', 'murder', 'burglary']
-статистика: {'theft': 24, 'burglary': 5, 'mugging': 0, 'assault': 1, 'rape': 2, 'murder': 2}
+подход: 214 → 5 ед., сцена на тике 994
+кража: деньги 40 → 26.7, розыск 0.8
+само собой: 43 дел, виды ['court', 'arrest', 'burglary', 'theft', 'murder', 'assault', 'mugging']
+статистика: {'theft': 23, 'burglary': 8, 'mugging': 0, 'assault': 1, 'rape': 0, 'murder': 4}

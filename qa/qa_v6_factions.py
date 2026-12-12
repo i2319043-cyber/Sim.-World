@@ -128,11 +128,26 @@ async def main():
                 const cnt = sim.factions.filter(f => f.memberIds.includes(p.id)).length;
                 return cnt <= 1;
             });
-            out.noGhost = sim.factions.every(f => f.memberIds.every(id => sim.people.some(p => p.id === id)));
+            // cullDead убирает человека между тиками: id может исчезнуть из
+            // sim.people ровно между чтениями. Списки фракций чистятся в том же
+            // facTick, поэтому смотрим дважды с прогоном: transient-«призрак»
+            // обязан исчезнуть, настоящий — остаться.
+            const ghostIds = () => {
+                const alive = new Set(sim.people.map(p => p.id));
+                const out2 = [];
+                for (const f of sim.factions) for (const id of f.memberIds) if (!alive.has(id)) out2.push(id);
+                return out2;
+            };
+            out.ghosts = ghostIds();
+            if (out.ghosts.length) { runTicks(120); out.ghostsAfter = ghostIds(); }
+            else out.ghostsAfter = [];
+            out.noGhost = out.ghosts.length === 0 || out.ghostsAfter.length === 0;
             return out;
         }""")
         check(rules['oneEach'], 'человек не в двух фракциях сразу')
-        check(rules['noGhost'], 'в списках нет ушедших из мира')
+        check(rules['noGhost'], 'в списках нет ушедших из мира',
+              f"{len(rules.get('ghosts', []))} сразу после смерти → "
+              f"{len(rules.get('ghostsAfter', []))} через 120 тиков")
         check(rules['clanKin'] is None or rules['clanKin'], 'клан держится на родстве',
               'кланов нет' if rules['clanKin'] is None else 'родня внутри')
 

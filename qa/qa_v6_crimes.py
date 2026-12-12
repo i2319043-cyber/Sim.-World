@@ -76,7 +76,13 @@ async def main():
         # увидеть шаги, а не итог: кража у соседа в двух шагах
         approach = await page.evaluate("""() => {
             sim.paused = true;
-            const adults = sim.people.filter(p => isAdult(p) && p.hp > 0);
+            // Пока проверяем одно ручное дело — мир не должен рожать свои:
+            // иначе журнал и жертвы путались (найдено флейком).
+            sim._lastCrimeTry = 1e15;
+            // Мир успевает прожить пару секунд до теста: кто-то уже спит, сидит
+            // или в тюрьме. Для дела берём только свободных взрослых.
+            const adults = sim.people.filter(p => isAdult(p) && p.hp > 0 &&
+                p.legalStatus !== 'В тюрьме' && !p.crime);
             if (adults.length < 2) return {skip: true};
             const a = adults[0], b = adults.find(q => q !== a && !isRelative(a, q));
             if (!b) return {skip: true};
@@ -106,13 +112,15 @@ async def main():
             const a = sim.people.find(p => p.id === ids.aId);
             const b = sim.people.find(p => p.id === ids.bId);
             let minDist = 1e9, sceneTick = -1;
+            const beforeLog = (sim.crimeLog || []).length;
             for (let i = 0; i < 3000 && a.crime; i++) {
                 runTicks(1);
                 const d = Math.hypot(a.x - b.x, a.y - b.y);
                 if (a.crime && a.crime.stage === 'scene' && sceneTick < 0) sceneTick = sim.tickCount;
                 if (a.crime) minDist = Math.min(minDist, d);
             }
-            const log = (sim.crimeLog || [])[0] || {};
+            // журнал общий на мир: ищем именно дело этого человека
+            const log = (sim.crimeLog || []).find(e => e.actor === a.id && e.stage === 'сцена') || {};
             return {done: !a.crime, minDist: Math.round(minDist), sceneTick,
                     bWealth: b.wealth, aWealth: a.wealth,
                     log, effects: (sim.crimeEffects || []).length,
@@ -124,7 +132,21 @@ async def main():
                     chronicle: (sim.chronicle || []).slice(0, 6).map(c => c.text || c),
                     bVictimMark: b.crimeVictimUntil || 0, bVictimBy: b.crimeVictimBy || null,
                     aHistory: (a.crimeHistory || []).length,
+                    aWantedPeak: a.crimeWantedPeak || 0,
+                    lastKind: a.lastCrimeKind || null,
+                    logWanted: (log && log.kind) || null,
+                    why: (function(){
+                        const c = a.crime;
+                        return {crime: c && c.stage, act: a.life && a.life.act, walk: a.life && a.life.walk,
+                                energy: Math.round(a.energy || 0), legal: a.legalStatus,
+                                stalled: (sim.crimeLog||[]).filter(e => e.actor === a.id && e.stage === 'сорвалось').slice(0,2),
+                                dist: Math.round(Math.hypot(a.x-b.x, a.y-b.y)),
+                                bx: Math.round(b.x), by: Math.round(b.y), bhp: Math.round(b.hp)};
+                    })(),
+                    aWanted2: a.wanted,
                     card: (typeof crimeCardHtml === 'function') ? crimeCardHtml(a) : '',
+                    jailCard: (() => { a.legalStatus = 'В тюрьме'; a.prisonTicks = DAY_TICKS * 3; a.courtDays = 5;
+                        const h = crimeCardHtml(a); a.legalStatus = 'Законопослушный'; return h; })(),
                     bCard: (typeof crimeCardHtml === 'function') ? crimeCardHtml(b) : ''};
         }""", {'aId': approach['aId'], 'bId': approach['bId']})
         print(f"   дошёл до {res['minDist']} ед., сцена на тике {res['sceneTick']}, "
@@ -132,6 +154,8 @@ async def main():
         check(res['done'], 'дело завершилось', 'преступник бросил дело' if not res['done'] else '')
         check(res['minDist'] <= 30, 'подошёл вплотную, а не «где-то рядом»',
               f"минимум {res['minDist']} ед. (порог вида 26)")
+        if res['minDist'] > 30:
+            print(f"      почему: {res.get('why')}")
         check(res['sceneTick'] > 0, 'сцена случилась в мире', f"тик {res['sceneTick']}")
         check(res['bWealth'] < approach['w0'], 'жертва действительно потеряла деньги',
               f"{approach['w0']} → {res['bWealth']}")
@@ -142,11 +166,16 @@ async def main():
         check('Право и преступление' in (res['card'] or ''),
               'в карточке преступника есть раздел о розыске',
               f"карточка: {len(res['card'] or '')} симв.")
+        check('Приговор' in (res['jailCard'] or '') and 'решил сход' in (res['jailCard'] or ''),
+              'в карточке виден приговор схода, а не просто срок',
+              f"{len(res['jailCard'] or '')} симв.")
         check('Последнее дело' in (res['bCard'] or '') or 'Пострадал' in (res['bCard'] or ''),
               'в карточке жертвы видно, что с ней случилось',
               f"карточка жертвы: {len(res['bCard'] or '')} симв.")
         check(res['effects'] >= 1, 'место преступления отмечено на карте (видно в 3D)', str(res['effects']))
-        check(res['aWanted'] > 0, 'у преступника вырос розыск', str(round(res['aWanted'], 2)))
+        check(res['aWanted'] > 0, 'у преступника вырос розыск',
+              f"{round(res['aWanted'], 2)} (дело {res['logWanted']}, пик {res.get('aWantedPeak')})")
+        check(res['logWanted'] is not None, 'дело вообще записано', str(res['logWanted']))
         check(any('кража' in (c or '').lower() for c in res['chronicle']),
               'в летописи есть запись с именами')
 
@@ -218,30 +247,106 @@ async def main():
 
         # --- 5) стража: догоняет и сажает, срок идёт
         jail = await page.evaluate("""(ids) => {
-            const a = sim.people.find(p => p.id === ids.aId);
+            const a = sim.people.find(p => p.id === ids.aId) ||
+                      sim.people.find(p => p.hp > 0 && isAdult(p) && p.legalStatus !== 'В тюрьме');
+            if (!a) return {skip: true};
             let g = sim.people.find(p => (p.role || '').includes('Страж') && p !== a && p.hp > 0);
             if (!g) { g = sim.people.find(p => p !== a && p.hp > 0); if (!g) return {skip: true}; g.role = 'Страж/судья'; }
             a.legalStatus = 'Законопослушный'; a.hp = 100; a.crime = null;
             a.x = 1250; a.y = 1250; g.x = 1250 + 150; g.y = 1250;
             g.crimeLead = { suspectId: a.id, until: sim.tickCount + DAY_TICKS, kind: 'murder' };
+            a.lastCrimeKind = 'theft';
             let caught = false;
             for (let i = 0; i < 2000 && !caught; i++) { runTicks(1); if (a.legalStatus === 'В тюрьме') caught = true; }
             const prisonAct = a.life ? a.life.act : null;
             const st = personStatus(a).k;          // сразу после задержания
-            const days0 = a.prisonTicks;
+            // суд идёт на ближайшем шаге мира (раз в 600 тиков)
+            const before = a.prisonTicks;
+            for (let i = 0; i < 700; i++) runTicks(1);
+            const afterCourt = a.prisonTicks, days = a.courtDays;
+            const courtLog = (sim.crimeLog || []).find(e => e.stage === 'суд') || null;
             for (let i = 0; i < 1200; i++) runTicks(1);
-            return {caught, st, prisonAct, days0, days1: a.prisonTicks,
+            return {caught, st, prisonAct, days0: before, court: afterCourt, days, courtLog,
+                    days1: a.prisonTicks,
                     chronicle: (sim.chronicle || []).slice(0, 3).map(c => c.text || c)};
         }""", {'aId': approach['aId']})
         if not jail.get('skip'):
             print(f"   задержание: {jail['caught']}, статус {jail['st']}, срок {jail['days0']} → {jail['days1']}")
             check(jail['caught'], 'стражник догнал и задержал')
             check(jail['st'] == 'prison', 'задержанный — под стражей (виден значок)', str(jail['st']))
-            check(jail['days1'] < jail['days0'], 'срок идёт и кончается',
+            check(jail.get('courtLog') is not None and jail.get('days', 0) >= 1,
+                  'срок назначил суд, а не шаблон',
+                  f"{jail.get('days')} дн. (было {jail['days0']} тиков до суда)")
+            check(jail['days1'] < jail['court'], 'срок идёт и кончается',
                   f"{jail['days0']} → {jail['days1']}")
+
+        # --- 6) кровная месть: родня идёт за убийцей сама
+        vend = await page.evaluate("""() => {
+            // Не полагаемся на id из ранних шагов: к этому моменту они могли
+            // умереть, а тихая подстановка sim.people[0] давала случайный мир.
+            const free = sim.people.filter(p => isAdult(p) && p.hp > 0 && p.legalStatus !== 'В тюрьме');
+            if (free.length < 3) return {skip: true};
+            const killer = free[0], dead = free[1], kin = free[2];
+            dead.hp = 0; dead.killedBy = killer.id;
+            // общий родитель делает kin и dead роднёй для isRelative
+            const pid = 'kin-test-parent';
+            kin.parents = [pid]; dead.parents = [pid];
+            killer.weaponTier = 3; killer.hp = 100;
+            kin.x = killer.x + 10; kin.y = killer.y + 6; kin.hp = 100;
+            killer.legalStatus = 'Законопослушный'; killer.crime = null;
+            crimeRememberDead(dead, killer);          // убитый мог уже уйти из sim.people
+            const vowed = crimeKinVengeance(killer);
+            const hasVow = Array.isArray(kin.kinVendetta) && kin.kinVendetta.includes(killer.id);
+            const cron = (sim.chronicle || []).some(c => /поклял/i.test(c.text || c));
+            kin.kinVendettaTick = sim.tickCount - DAY_TICKS * 2;   // клятва уже «остыла»
+            let walked = false, scene = 0;
+            for (let i = 0; i < 4000; i++) {
+                runTicks(1);
+                if (kin.crime && kin.crime.kind === 'vendetta') walked = true;
+                scene = (sim.crimeLog || []).filter(e => e.kind === 'vendetta' && e.stage === 'сцена').length;
+                if (scene) break;
+            }
+            const deadRec0 = (sim.crimeDead || []).find(d => d.by === killer.id) || null;
+            const traceV = {act: kin.life && kin.life.act, walk: kin.life && kin.life.walk,
+                crime: kin.crime && kin.crime.stage, vow: (kin.kinVendetta || []).length,
+                d: Math.round(Math.hypot(kin.x - killer.x, kin.y - killer.y)),
+                kAct: killer.life && killer.life.act, legal: kin.legalStatus,
+                aborts: (sim.crimeLog || []).filter(e => e.kind === 'vendetta' && e.stage === 'сорвалось').slice(0, 2)};
+            const deadRec = (sim.crimeDead || []).find(d => d.by === killer.id) || null;
+            const kinList = deadRec ? deadRec.kinIds : [];
+            return {vowed, hasVow, cron, walked, scene,
+                    trace: [traceV],
+                    kinHp: Math.round(kin.hp), killerHp: Math.round(killer.hp),
+                    kinAdult: isAdult(kin), deadRec, kinList,
+                    peopleWithVow: sim.people.filter(q => Array.isArray(q.kinVendetta) && q.kinVendetta.length).length,
+                    log: (sim.crimeLog || []).filter(e => e.kind === 'vendetta').slice(0, 2),
+                    chron: (sim.chronicle || []).slice(0, 3).map(c => c.text || c)};
+        }""")
+        if not vend.get('skip'):
+            print(f"   месть: клятва {vend['vowed']}, шёл {vend['walked']}, сцена {vend['scene']}, "
+                  f"мститель {vend['kinHp']} hp, убийца {vend['killerHp']} hp; trace={vend.get('trace')} "
+                  f"убитый {vend.get('deadRec')}, родня {vend.get('kinList')}, взрослый {vend.get('kinAdult')}")
+            check(vend['vowed'] and vend['hasVow'], 'родня поклялась отомстить за убитого')
+            check(vend['cron'], 'клятва попала в летопись')
+            check(vend['scene'] >= 1, 'месть случилась в мире, а не в таблице',
+                  f"{vend['scene']} сцена, исход записан")
+            vowCard = await page.evaluate("""(ids) => {
+                const k = sim.people.find(p => p.id === ids.aId && p.hp > 0) ||
+                          sim.people.find(p => p.hp > 0 && isAdult(p));
+                const kin = sim.people.find(p => p !== k && isAdult(p) && p.hp > 0);
+                if (!kin) return '';
+                kin.kinVendetta = [k.id];
+                const h = (typeof crimeCardHtml === 'function') ? crimeCardHtml(kin) : '';
+                kin.kinVendetta = [];
+                return h.replace(/<[^>]+>/g, ' ');
+            }""", {'aId': approach['aId']})
+            check('Мстит' in vowCard and 'Право и преступление' in vowCard,
+                  'клятва мести видна в карточке ещё до дела',
+                  f"карточка: {' '.join(vowCard.split())[:70]}")
 
         # --- 6) само по себе: мир рожает преступления без нажатий
         natural = await page.evaluate("""() => {
+            sim._lastCrimeTry = -1e9;          // вернуть миру право рожать дела
             const before = (sim.crimeLog || []).length;
             sim.crimeIndex = 30;
             for (const p of sim.people) { p.crimeCool = 0; p.legalStatus = 'Законопослушный'; }
