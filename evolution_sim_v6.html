@@ -5556,6 +5556,7 @@ three/build/three.module.js:
         for (const id of ids.slice(16)) delete p.rel[id];
     }
     function psyQuarrel(p, q) {
+        try { grudgeOnQuarrel(p, q); } catch (e) { console.error('обиды:', e); }
         const rel = isRelative(p, q);
         for (const [a, b] of [[p, q], [q, p]]) {
             psyImpulse(a, 'anger', 25); psyImpulse(a, 'resent', 14); psyImpulse(a, 'joy', -10);
@@ -5835,6 +5836,7 @@ three/build/three.module.js:
         }
         // память жертвы и свидетелей — то, что делает преступление «настоящим»
         crimeMemory(p, P, C.kind, result, witnesses);
+        try { grudgeOnCrime(p, P, C.kind, witnesses); } catch (e) { console.error('обиды:', e); }
         crimeLog({ kind: C.kind, actor: p.id, actorName: p.name, target: P.id, targetName: P.name,
             stage: 'сцена', place: { x: Math.round(P.x), y: Math.round(P.y) }, result,
             witnesses: witnesses.length });
@@ -6493,6 +6495,177 @@ three/build/three.module.js:
             if (crimeBegin(p)) break;
         }
     }
+    // ---- Сеть взаимных обид ---------------------------------------------
+    // Раньше обида была одна на человека (p.emo.resent — «обида на мир») и
+    // пара отношений. Мир не знал, что обида переходит по близким: если
+    // обидели отца, сын невзлюбит обидчика, хотя тот его не трогал.
+    // Теперь у каждого есть список личных обид, и они расползаются по кругу
+    // родни и друзей с затуханием — так складывается сеть, а не точки.
+
+    const GRUDGE_KIN_SPREAD = 0.55;   // родне достаётся больше половины обиды
+    const GRUDGE_FRIEND_SPREAD = 0.3;
+
+    // Имена и причины приходят из мира (и из тестов): в HTML их нельзя класть
+    // как есть, иначе кавычка в имени ломает карточку.
+    function grEsc(v) {
+        return String(v === undefined || v === null ? '' : v)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    function grudgeInit(p) {
+        if (!p) return;
+        if (!Array.isArray(p.grudges)) p.grudges = [];
+    }
+
+    // Личная обида: копится, не складывается больше 100, помнит, за что.
+    function grudgeAdd(p, byId, byName, reason, weight) {
+        if (!p || !byId || p.id === byId || weight <= 0) return null;
+        grudgeInit(p);
+        let g = p.grudges.find((x) => x.by === byId);
+        if (!g) { g = { by: byId, byName: byName || '?', w: 0, n: 0, reason: reason || '', since: sim.tickCount }; p.grudges.push(g); }
+        g.w = Math.min(100, g.w + weight);
+        g.n += 1;
+        g.reason = reason || g.reason;
+        g.at = sim.tickCount;
+        if (p.grudges.length > 8) {
+            p.grudges.sort((a, b) => b.w - a.w);
+            p.grudges.length = 8;
+        }
+        return g;
+    }
+
+    // Обида переходит к близким обиженного. Тот, кто не был ни при чём,
+    // всё равно начинает коситься на обидчика — это и делает сеть.
+    function grudgeSpread(victim, byId, byName, reason, weight) {
+        if (!victim || !byId) return [];
+        const touched = [];
+        for (const q of sim.people) {
+            if (!q || q.id === byId || q.id === victim.id || q.hp <= 0) continue;
+            const rel = relGet(q, victim.id, false);
+            const kin = isRelative(q, victim);
+            const friend = rel && rel.a > 30;
+            if (!kin && !friend) continue;
+            const k = kin ? GRUDGE_KIN_SPREAD : GRUDGE_FRIEND_SPREAD;
+            const g = grudgeAdd(q, byId, byName, `${reason} (за ${victim.name})`, weight * k);
+            if (g) touched.push({ id: q.id, name: q.name, w: Math.round(g.w), kin });
+        }
+        return touched;
+    }
+
+    // Кто держит обиду на этого человека и насколько — одним числом.
+    function grudgeAgainst(id) {
+        let total = 0, holders = 0, worst = null;
+        for (const p of sim.people) {
+            if (!p || p.hp <= 0 || !Array.isArray(p.grudges)) continue;
+            for (const g of p.grudges) {
+                if (g.by !== id) continue;
+                total += g.w; holders++;
+                if (!worst || g.w > worst.w) worst = { name: p.name, w: g.w, reason: g.reason, id: p.id };
+            }
+        }
+        return { total: Math.round(total), holders, worst };
+    }
+
+    // Обиды живут и гаснут: без новых поводов человек отходит.
+    // Раз в сутки, чтобы не жечь CPU.
+    function grudgeTick() {
+        // Сколько полных суток прошло с прошлого раза. Раньше вычиталась
+        // «одна девяностая» (100 / (день*9) = 0.0025) — обида не гасла никогда.
+        const today = Math.floor(sim.tickCount / DAY_TICKS);
+        const dDays = Math.max(0, today - (sim._grudgeDaySeen || 0));
+        sim._grudgeDaySeen = today;
+        const step = dDays > 0 ? Math.min(3, dDays) : 1;    // ручной вызов = один день
+        for (const p of sim.people) {
+            if (!p || p.hp <= 0 || !Array.isArray(p.grudges) || !p.grudges.length) continue;
+            const num = p.grudges.length;
+            for (const g of p.grudges) {
+                g.w -= step * (100 / 9);                         // полная обида — за 9 дней
+                // Если обидчик умер, обида становится «памятью»: остывает быстрее
+                const alive = sim.people.some((q) => q.id === g.by && q.hp > 0);
+                if (!alive) g.w -= step * (100 / 3);
+            }
+            p.grudges = p.grudges.filter((x) => x.w > 2);
+            if (p.grudges.length !== num) {
+                // сильная обида меняет и общее настроение — это не отдельная
+                // переменная, а след сети: чем больше вокруг обид, тем хуже всем
+                const worst = p.grudges.slice().sort((a, b) => b.w - a.w)[0];
+                if (!worst) psyImpulse(p, 'resent', -8);
+            }
+        }
+    }
+
+    // Обида на мир считается из сети, а не живёт сама по себе.
+    // Вызывается там, где раньше читали p.emo.resent как самостоятельную величину.
+    function grudgeResent(p) {
+        if (!p || !Array.isArray(p.grudges) || !p.grudges.length) return (p.emo && p.emo.resent) || 0;
+        let s = 0;
+        for (const g of p.grudges) s += g.w;
+        return Math.min(100, s * 0.8 + ((p.emo && p.emo.resent) || 0) * 0.3);
+    }
+
+    // Ссора и примирение теперь оставляют след в сети: примирение гасит
+    // обиды обеих сторон и близких, иначе «сеть» только росла бы.
+    function grudgeForgive(p, q) {
+        if (!p || !q) return 0;
+        let n = 0;
+        for (const a of [p, q]) {
+            if (Array.isArray(a.grudges)) a.grudges = a.grudges.filter((g) => {
+                if (g.by === (a === p ? q.id : p.id)) { n++; return false; }
+                return true;
+            });
+        }
+        // близкие тоже отходят
+        for (const r of sim.people) {
+            if (!r || !Array.isArray(r.grudges)) continue;
+            if (!isRelative(r, p) && !isRelative(r, q)) continue;
+            for (const g of r.grudges) {
+                if (g.by === p.id || g.by === q.id) g.w *= 0.6;
+            }
+        }
+        return n;
+    }
+
+    // Карточка: с кем в ссоре и почему — видно, откуда взялась вражда.
+    function grudgeCardHtml(p) {
+        if (!p || !Array.isArray(p.grudges) || !p.grudges.length) return '';
+        const top = p.grudges.slice().sort((a, b) => b.w - a.w).slice(0, 3);
+        const rows = top.map((g) => `<div>• <b>${grEsc(g.byName)}</b> — ${Math.round(g.w)}`
+            + `${g.reason ? ` · <span class="text-slate-400">${grEsc(g.reason)}</span>` : ''}</div>`).join('');
+        const rev = grudgeAgainst(p.id);
+        return `<div class="mt-2 text-xs"><div class="text-amber-300">Ссоры и обиды</div>${rows}`
+            + (rev.holders ? `<div class="text-slate-400">На него держат обиду: ${rev.holders} чел. (всего ${rev.total})</div>` : '')
+            + '</div>';
+    }
+
+    // ---- подключение сети к жизни (субы билдера) -------------------------
+    // 1) преступление: личная обида жертвы + переход к её близким
+    function grudgeOnCrime(p, P, kind, witnesses) {
+        if (!p || !P) return [];
+        const K = (typeof CRIME_KINDS !== 'undefined' && CRIME_KINDS[kind]) || { name: kind, w: 1 };
+        const base = kind === 'murder' ? 100 : kind === 'rape' ? 80 : kind === 'assault' ? 45 : 30;
+        grudgeAdd(P, p.id, p.name, K.name, base);
+        psyImpulse(P, 'resent', Math.round(base * 0.4));
+        const spread = grudgeSpread(P, p.id, p.name, K.name, base);
+        // свидетели тоже проникаются — но меньше
+        for (const w of (witnesses || [])) {
+            if (!w || w.id === P.id || w.id === p.id) continue;
+            grudgeAdd(w, p.id, p.name, `видел(а), как ${p.name} — ${K.name.toLowerCase()}`, base * 0.35);
+        }
+        if (spread.length) {
+            addChronicle(`🕸️ Обида за ${P.name} перешла к близким: ${spread.slice(0, 3).map((x) => x.name).join(', ')}${spread.length > 3 ? ' и др.' : ''}.`);
+        }
+        return spread;
+    }
+
+    // 2) ссора: обида в сеть (у ссоры нет «жертвы», оба в обиде)
+    function grudgeOnQuarrel(p, q) {
+        if (!p || !q) return;
+        grudgeAdd(p, q.id, q.name, 'ссора', 18);
+        grudgeAdd(q, p.id, p.name, 'ссора', 18);
+        grudgeSpread(p, q.id, q.name, 'ссора за ' + p.name, 18);
+        grudgeSpread(q, p.id, p.name, 'ссора за ' + q.name, 18);
+    }
     function psyMeet(p, q, kind) {
         if (!p.tr || !q.tr) return;
         const c = psyCompat(p, q), small = sim.people.length <= 6 ? 3 : 0;
@@ -6511,7 +6684,7 @@ three/build/three.module.js:
         for (const [a, b, r] of [[p, q, r1], [q, p, r2]]) {
             if (r.a > 35 && r.n >= 3 && !r.fr) { r.fr = 1; r.en = 0; recordPersonCausalEvent(a, 7, `Подружился(ась) с ${b.name}`, b.name, 6.0); psyLog(a, `Подружился(ась) с ${b.name}`); if (a.id < b.id) psyChron(`🤝 ${a.name} и ${b.name} подружились.`); }
             else if (r.a < -35 && !r.en) { r.en = 1; r.fr = 0; recordPersonCausalEvent(a, 8, `Вражда с ${b.name}`, b.name, 7.0); psyLog(a, `Стал(а) врагом ${b.name}`); }
-            else if (r.en && r.a > -8) { r.en = 0; psyImpulse(a, 'resent', -20); psyLog(a, `Помирился(ась) с ${b.name}`); if (a.id < b.id) psyChron(`🕊️ ${a.name} и ${b.name} помирились.`); }
+            else if (r.en && r.a > -8) { r.en = 0; try { grudgeForgive(a, b); } catch (e) {} psyImpulse(a, 'resent', -20); psyLog(a, `Помирился(ась) с ${b.name}`); if (a.id < b.id) psyChron(`🕊️ ${a.name} и ${b.name} помирились.`); }
         }
         const anger = (p.emo.anger + q.emo.anger) / 2;
         if ((r1.a < -15 || anger > 45) && Math.random() < 0.12 + (1 - (trv(p, 'patience') + trv(q, 'patience')) / 2) * 0.12) psyQuarrel(p, q);
@@ -8543,7 +8716,10 @@ three/build/three.module.js:
                 if ((sim.tickCount + i) % 600 === 0) { decayLongTermMemory(p); memCheckTriggers(p); }
                 if ((sim.tickCount + i) % 60 === 0) psyTick(p, L);
                 if (sim.tickCount % 120 === 0 && i === 0) { try { facTick(); } catch (e) { console.error('фракции:', e); } }
-                if (sim.tickCount % 600 === 0 && i === 0) { try { crimeWorldTick(); } catch (e) { console.error('преступления:', e); } }
+                if (sim.tickCount % 600 === 0 && i === 0) {
+                    const _days = Math.floor(sim.tickCount / DAY_TICKS);
+                    if (_days > (sim._grudgeDay || 0)) { sim._grudgeDay = _days; try { grudgeTick(); } catch (e) {} }
+                    try { crimeWorldTick(); } catch (e) { console.error('преступления:', e); } }
                 if ((sim.tickCount + i) % 900 === 0 || !p.goals || !p.goals.length) psyPlan(p);
 
                 L.analysisEvery = 24;
@@ -13057,7 +13233,7 @@ three/build/three.module.js:
                 <div class="rounded bg-slate-900/50 px-1.5 py-1">⚡ <b>${Math.round(p.energy)}%</b></div>
                 <div class="rounded bg-slate-900/50 px-1.5 py-1">💰 <b>${Math.round(p.wealth)}</b></div>
             </div>
-            ${crimeCardHtml(p)}${econCardHtml(p)}
+            ${crimeCardHtml(p)}${econCardHtml(p)}${(typeof grudgeCardHtml === 'function') ? grudgeCardHtml(p) : ''}
             <div class="rounded-lg bg-slate-900/45 border border-white/10 p-1.5 text-[10px] space-y-0.5">
                 <div>Состояние: <b class="text-amber-300">${personStatus(p).g} ${personStatus(p).t}</b></div>
                 <div>Занят: <b class="text-emerald-300">${LIFE_LABEL[p.life?.act] || analysis.bestActionLabel}</b></div>

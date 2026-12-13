@@ -153,7 +153,9 @@ sub("splashArt", '<canvas id="splashCanvas"></canvas>', '<canvas id="splashCanva
 # а наше преступление их использует. Вставляем ПЕРЕД блоком фракций, чтобы
 # facTick/кражи и crimeWorldTick сосуществовали.
 CRIMES = io.open(os.path.join(os.path.dirname(__file__), "crimes.js"), encoding="utf-8").read()
+GRUDGES = io.open(os.path.join(os.path.dirname(__file__), "grudges.js"), encoding="utf-8").read()
 sub("crimes-def", "    function psyMeet(p, q, kind) {", CRIMES + "    function psyMeet(p, q, kind) {")
+sub("grudges-def", "    function psyMeet(p, q, kind) {", GRUDGES + "    function psyMeet(p, q, kind) {")
 
 # шаг преступления в жизни: подход и сцена идут через lifeStep
 sub("crimes-lifestep",
@@ -531,6 +533,40 @@ sub("crimes-speed",
     "        const hunted = L.act !== 'pursue' && sim.people.some((q) => q !== p && q.crimeLead &&\n"
     "            q.crimeLead.suspectId === p.id && q.crimeLead.until > sim.tickCount);\n"
     "        const sp = (L.act === 'crime' || L.act === 'pursue') ? sp0 * 1.45 : hunted ? sp0 * 1.25 : sp0;")
+
+# ---------- 3m) сеть взаимных обид ----------
+# Обида была точкой: отношением с обидчиком. Теперь она переходит к близким
+# пострадавшего и живёт неделю с лишним — так складывается сеть, в которой
+# у вражды есть история, а не только текущее настроение.
+sub("grudges-crime",
+    "        crimeMemory(p, P, C.kind, result, witnesses);",
+    "        crimeMemory(p, P, C.kind, result, witnesses);\n"
+    "        try { grudgeOnCrime(p, P, C.kind, witnesses); } catch (e) { console.error('обиды:', e); }")
+
+sub("grudges-quarrel",
+    "    function psyQuarrel(p, q) {",
+    "    function psyQuarrel(p, q) {\n"
+    "        try { grudgeOnQuarrel(p, q); } catch (e) { console.error('обиды:', e); }")
+
+sub("grudges-forgive",
+    "            else if (r.en && r.a > -8) { r.en = 0; psyImpulse(a, 'resent', -20);",
+    "            else if (r.en && r.a > -8) { r.en = 0; try { grudgeForgive(a, b); } catch (e) {} psyImpulse(a, 'resent', -20);")
+
+# остывание обид — раз в сутки в главном цикле людей
+# Обиды остывают по ПРОШЕДШИМ суткам, а не «когда тик делится на DAY_TICKS»:
+# главный цикл заходит сюда раз в 600 тиков, а сутки не кратны 600 — проверка
+# на делимость могла не срабатывать вовсе, и обиды стояли как вкопанные.
+sub("grudges-tick",
+    "                if (sim.tickCount % 600 === 0 && i === 0) { try { crimeWorldTick(); }",
+    "                if (sim.tickCount % 600 === 0 && i === 0) {\n"
+    "                    const _days = Math.floor(sim.tickCount / DAY_TICKS);\n"
+    "                    if (_days > (sim._grudgeDay || 0)) { sim._grudgeDay = _days; try { grudgeTick(); } catch (e) {} }\n"
+    "                    try { crimeWorldTick(); }")
+
+# карточка жителя: с кем в ссоре
+sub("grudges-card",
+    "            ${crimeCardHtml(p)}${econCardHtml(p)}",
+    "            ${crimeCardHtml(p)}${econCardHtml(p)}${(typeof grudgeCardHtml === 'function') ? grudgeCardHtml(p) : ''}")
 
 io.open(OUT, "w", encoding="utf-8").write(s)
 print("правок:", n, "| размер:", round(len(s) / 1024), "КБ | md5:", hashlib.md5(s.encode("utf-8")).hexdigest())

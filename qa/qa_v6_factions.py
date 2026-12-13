@@ -108,23 +108,28 @@ async def main():
             formed['kinds'] = list(set(formed['kinds'] + [k for a in alt for k in a['kinds']]))
         check(formed['total'] >= 2, 'фракции появляются сами', f"{formed['total']}")
         # фракция без вожака — не фракция: он либо есть и жив, либо выбирается
+        # Вожак — взрослый. Если фракция целиком из детей (в маленьком племени
+        # это возможно), вожака нет законно: такая фракция не считается.
         leadOk = await page.evaluate("""() => {
             facTick();
             const alive = new Set(sim.people.map(p => p.id));
-            return {ok: sim.factions.every(f => f.leaderId && alive.has(f.leaderId)),
-                    n: sim.factions.length};
+            const grown = sim.factions.filter(f => facMembers(f).some(p => isAdult(p)));
+            return {ok: grown.every(f => f.leaderId && alive.has(f.leaderId)),
+                    n: sim.factions.length, grown: grown.length,
+                    kidsOnly: sim.factions.filter(f => !facMembers(f).some(p => isAdult(p))).length};
         }""")
         check(formed['withLeader'] == formed['total'] and formed['total'] > 0 and leadOk['ok'],
               'у каждой фракции есть живой вожак',
-              f"{formed['withLeader']}/{formed['total']}, после facTick {leadOk['ok']} ({leadOk['n']})")
+              f"{formed['withLeader']}/{formed['total']}, после facTick {leadOk['ok']} "
+              f"({leadOk['n']}, взрослых фракций {leadOk['grown']}, только детей {leadOk['kidsOnly']})")
         # Виды тоже зависят от того, что сложилось в этой общине: в одном мире
         # могут быть только группы по делу. Смотрим три мира и требуем, чтобы
         # система умела рождать разные виды, а не один.
         kinds_all = set(formed['kinds'])
         if len(kinds_all) < 2:
-            kinds_all |= await page.evaluate("""() => {
+            kinds_all |= set(await page.evaluate("""() => {
                 const seen = [];
-                for (const seed of ['33', '44']) {
+                for (const seed of ['33', '44', '55', '66']) {
                     Start.cfg().seedText = seed; Start.show('setup'); Start.launch('new');
                     for (let i = 0; i < 30 && !(window.sim && sim.people && sim.people.length > 4); i++) {}
                     sim.paused = true; facAdvance(9 * 4 * 13500);
@@ -132,7 +137,7 @@ async def main():
                     for (const f of sim.factions) seen.push(f.kind);
                 }
                 return seen;
-            }""")
+            }"""))
         check(len(kinds_all) >= 2, 'виды разные (клан и партия/группа)',
               ', '.join(sorted(kinds_all)))
 
