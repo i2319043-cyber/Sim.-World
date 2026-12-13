@@ -48,6 +48,8 @@
         // смерти и виновник. Держим короткий список последних убитых.
         if (!Array.isArray(sim.crimeDead)) sim.crimeDead = [];
         if (sim.crimeStats && sim.crimeStats.escape === undefined) sim.crimeStats.escape = 0;
+        if (sim.crimeStats && sim.crimeStats.courts === undefined) sim.crimeStats.courts = 0;
+        if (!Array.isArray(sim.courtCases)) sim.courtCases = [];
     }
 
     // Насколько человек вообще склонен к преступлению прямо сейчас.
@@ -351,6 +353,7 @@
         if (!guard || !p || p.hp <= 0) return;
         p.legalStatus = 'В тюрьме';
         p.prisonTicks = DAY_TICKS * 2;
+        p.courtTried = false;                       // приговор ещё не вынесен
         p.wanted = 0;
         p.crimeCool = sim.tickCount + DAY_TICKS * 6;
         if (p.crime) p.crime = null;
@@ -443,6 +446,128 @@
     // смотрит на само дело и на то, как человека знают: убийство — до 12 дней,
     // кража — до 3; уважаемого человека с хорошей репутацией судят мягче,
     // а при повторном деле — строже. На суде могут вступиться родные жертвы.
+    // ---- Настоящий сход над пойманным -----------------------------------
+    // Раньше приговор «приходил» в тюрьму: человек сидел, число менялось.
+    // Теперь сначала дело открывается на площади: обвинитель, защитник,
+    // слушатели. Каждый идёт туда ногами, и только когда все собрались —
+    // сход выносит срок. Это видно в 3D и остаётся в летописи.
+    function crimeOpenCourt(x, judge) {
+        crimeInit();
+        const hall = lifeBuilding('hall');
+        const caseId = 'case-' + x.id;
+        if (sim.courtCases.some((c) => c.id === caseId)) return null;
+        const K = crimeKind(x.lastCrimeKind || 'theft');
+        // обвинитель: стража, а если её нет — самый уважаемый взрослый
+        const accuser = judge || sim.people.find((q) => (q.role || '').includes('Страж') && q.hp > 0 && q !== x) ||
+            sim.people.find((q) => q.hp > 0 && isAdult(q) && q !== x) || null;
+        // защитник: родня подсудимого или тот, кто его хорошо знает
+        const defender = sim.people.find((q) => q !== x && q !== accuser && q.hp > 0 && isAdult(q) &&
+            isRelative(q, x) && (q.rep || 50) > 40) ||
+            sim.people.find((q) => q !== x && q !== accuser && q.hp > 0 && isAdult(q) &&
+                (relGet(q, x.id, true).a || 0) > 25) || null;
+        // зовём в первую очередь тех, кто уже рядом с площадью: сход — это
+        // те, кто пришёл, а не весь посёлок через полкарты
+        const near = (q) => Math.hypot(q.x - hall.x, q.y - hall.y);
+        const listeners = sim.people.filter((q) => q !== x && q !== accuser && q !== defender && q.hp > 0 &&
+            isAdult(q)).sort((u, v) => near(u) - near(v)).slice(0, 7);
+        x.x = hall.x - 24; x.y = hall.y + 24;
+        const C = { id: caseId, x: x.id, xName: x.name, kind: x.lastCrimeKind || 'theft',
+            accuserId: accuser ? accuser.id : null, defenderId: defender ? defender.id : null,
+            listenerIds: listeners.map((q) => q.id), started: sim.tickCount,
+            hall: { x: hall.x, y: hall.y }, stage: 'gather', days: 0 };
+        sim.courtCases.push(C);
+        // все идут к ратуше: подсудимый — в центр, остальные — кругом
+        const ring = (i, n) => {
+            const a = (i / Math.max(1, n)) * Math.PI * 2;
+            return { x: hall.x + Math.cos(a) * 46, y: hall.y + 30 + Math.sin(a) * 30 };
+        };
+        if (accuser && accuser.life) { accuser.life.act = 'idle'; lifeGo(accuser, accuser.life, 'council', ring(0, 3 + listeners.length), 420); }
+        if (defender && defender.life) { defender.life.act = 'idle'; lifeGo(defender, defender.life, 'council', ring(1, 3 + listeners.length), 420); }
+        listeners.forEach((q, i) => { q.life = q.life || lifeInit(q); q.life.act = 'idle'; lifeGo(q, q.life, 'council', ring(2 + i, 3 + listeners.length), 420); });
+        if (x.life) { x.life.act = 'idle'; lifeGo(x, x.life, 'council', { x: hall.x, y: hall.y + 26 }, 500); }
+        recordPersonCausalEvent(x, 20, 'Судят на сходе', accuser ? accuser.name : 'Сход', 9.1);
+        addChronicle(`⚖️ На площади судят ${x.name} за ${K.name}${accuser ? ` — обвиняет ${accuser.name}` : ''}${defender ? `, защищает ${defender.name}` : ''}.`);
+        crimeLog({ kind: 'court', actor: x.id, actorName: x.name, target: accuser ? accuser.id : null,
+            targetName: accuser ? accuser.name : 'Сход', stage: 'сход начался', result: 'собрались',
+            place: { x: Math.round(hall.x), y: Math.round(hall.y) } });
+        return C;
+    }
+
+    // Заключённый не «живёт» на воле между шагами мира. Раньше он продолжал
+    // ходить по делам, пока срок тикает, и в карточке было одно, а на площади
+    // другое. Теперь его место — тюрьма, и это видно и в 3D, и в тесте.
+    function crimeHoldTick() {
+        for (const p of sim.people) {
+            if (p.legalStatus !== 'В тюрьме' || p.hp <= 0) continue;
+            const pr = lifeBuilding('prison');
+            const d = Math.hypot(p.x - pr.x, p.y - pr.y);
+            if (d > 90) { p.x = pr.x + 30; p.y = pr.y + 40; }
+            const L = p.life || lifeInit(p);
+            L.walk = false; L.t = 0; L.act = 'idle';
+            if (p.crime) p.crime = null;              // в тюрьме дела не идут
+            if (p.crimeLead) p.crimeLead = null;
+        }
+    }
+
+    function crimeCourtTick() {
+        if (!Array.isArray(sim.courtCases) || !sim.courtCases.length) return;
+        const keep = [];
+        for (const C of sim.courtCases) {
+            const x = sim.people.find((q) => q.id === C.x);
+            if (!x || x.legalStatus !== 'В тюрьме' || x.hp <= 0) continue;   // дело распалось
+            const acc = C.accuserId ? sim.people.find((q) => q.id === C.accuserId) : null;
+            const def = C.defenderId ? sim.people.find((q) => q.id === C.defenderId) : null;
+            const lis = C.listenerIds.map((id) => sim.people.find((q) => q.id === id)).filter(Boolean);
+            const hall = C.hall;
+            const near = (q) => q && Math.hypot(q.x - hall.x, q.y - hall.y) < 90;
+            if (C.stage === 'gather') {
+                // отставших подталкиваем: их действие могло смениться по нужде
+                for (const q of [acc, def, ...lis]) {
+                    if (!q || near(q)) continue;
+                    const Lq = q.life || lifeInit(q);
+                    if (Lq.act !== 'council') { Lq.act = 'idle'; lifeGo(q, Lq, 'council', { x: hall.x + 20, y: hall.y + 30 }, 420); }
+                }
+                const ready = near(x) && (!acc || near(acc)) && (!def || near(def)) &&
+                    lis.filter(near).length >= Math.min(2, lis.length);
+                if (ready) {
+                    C.stage = 'speak'; C.spokeAt = sim.tickCount;
+                    addChronicle(`🗣️ Сход собрался: ${x.name} слушает обвинение.`);
+                } else if (sim.tickCount - C.started > 2700) {
+                    // не собрались — судим заочно, но это видно в летописи
+                    C.stage = 'speak'; C.spokeAt = sim.tickCount; C.byDefault = true;
+                    addChronicle(`⚖️ Сход не собрался полностью — ${x.name} судят заочно.`);
+                }
+                keep.push(C); continue;
+            }
+            if (C.stage === 'speak') {
+                if (sim.tickCount - (C.spokeAt || 0) < 40) { keep.push(C); continue; }
+                // высказывания: каждый, кто пришёл, сдвигает срок
+                let soft = 0, hard = 0;
+                for (const q of lis) {
+                    const rel = (relGet(q, x.id, true).a || 0);
+                    if (rel > 10 || (isRelative(q, x) && q.rep > 50)) soft++; else if (rel < -10) hard++;
+                }
+                C.soft = soft; C.hard = hard;
+                const days = crimeSentenceDays(x, soft, hard);
+                C.days = days;
+                C.stage = 'verdict';
+                crimeApplySentence(x, days, acc || def, C);
+                addChronicle(`⚖️ Сход вынес приговор ${x.name}: ${days} дн.` +
+                    (soft || hard ? ` (за ${soft}, против ${hard})` : ''));
+                keep.push(C); continue;
+            }
+            if (C.stage === 'verdict') {
+                if (sim.tickCount - (C.verdictAt || 0) < 20) { keep.push(C); continue; }
+                C.stage = 'done';
+                if (sim.tickCount - (C.verdictAt || 0) > 200) continue;   // дело закрыто
+                keep.push(C); continue;
+            }
+            if (C.stage !== 'done') keep.push(C);
+        }
+        sim.courtCases = keep;
+        sim.crimeStats.courts = (sim.crimeStats.courts || 0) + 0;
+    }
+
     // ---- Побег из тюрьмы ------------------------------------------------
     // Сидящий не просто ждёт срок: раз в сутки он решает, бежать ли. Шанс
     // зависит от характера (риск, смелость) и от того, насколько строг срок.
@@ -463,6 +588,7 @@
         crimeInit();
         for (const p of sim.people) {
             if (p.legalStatus !== 'В тюрьме' || !p.courtTried) continue;
+            if (sim._noEscapeUntil && sim.tickCount < sim._noEscapeUntil) continue;
             if (sim.tickCount - (p.lastEscapeTry || -1e9) < DAY_TICKS) continue;
             p.lastEscapeTry = sim.tickCount;
             if (Math.random() > crimeEscapeChance(p)) continue;
@@ -542,6 +668,39 @@
             if (!sim.crimeStats.pardon) sim.crimeStats.pardon = 0;
             sim.crimeStats.pardon += 1;
         }
+    }
+
+    // Срок как функция дела + того, что сказали на сходе.
+    // Вынесено отдельно: crimeCourt (заочный путь) и сход считают одинаково.
+    function crimeSentenceDays(x, soft, hard) {
+        const K = crimeKind(x.lastCrimeKind || 'theft');
+        let days = 2 + K.w * 1.6;
+        const rep = Math.max(0, Math.min(100, x.rep || 50));
+        days *= rep > 70 ? 0.6 : rep > 45 ? 0.85 : rep < 20 ? 1.35 : 1;
+        if ((x.crimeHistory || []).length >= 3) days *= 1.3;
+        if (x.lastCrimeKind === 'murder') days += 2;
+        days *= 1 - Math.min(0.35, (soft || 0) * 0.09) + Math.min(0.5, (hard || 0) * 0.12);
+        return Math.max(1, Math.round(days));
+    }
+
+    // Приговор вступает в силу: срок, память, звук. Отдельно от расчёта,
+    // чтобы сход мог сначала показать «обвинение», а потом уже приговор.
+    function crimeApplySentence(x, days, judge, C) {
+        x.prisonTicks = DAY_TICKS * days;
+        x.courtDays = days;
+        x.courtTried = true;
+        if (C) C.verdictAt = sim.tickCount;
+        if (C && C.soft + C.hard > 0) {
+            x.courtVotes = { soft: C.soft, hard: C.hard };
+        }
+        sim.crimeStats.courts = (sim.crimeStats.courts || 0) + 1;
+        const K = crimeKind(x.lastCrimeKind || 'theft');
+        recordPersonCausalEvent(x, 20, `Сход: ${days} дн. за ${K.name}`, judge ? judge.name : 'Сход', 9.3);
+        psyImpulse(x, K.w >= 3 ? 'fear' : 'shame', K.w >= 3 ? 25 : 15);
+        crimeLog({ kind: 'court', actor: x.id, actorName: x.name, target: judge ? judge.id : null,
+            targetName: judge ? judge.name : 'Сход', stage: 'суд', result: `${days} дн.`,
+            place: { x: Math.round(x.x), y: Math.round(x.y) } });
+        return days;
     }
 
     function crimeCourt(judge, x) {
@@ -707,13 +866,20 @@
                 addChronicle(`🚪 ${p.name} вышел(ла) на свободу.`);
             }
         }
-        // суд над пойманными: срок по делу, а не по шаблону
+        // суд над пойманными: сначала сход на площади, приговор — после него.
+        // crimeCourt остаётся запасным путём (нет места / сход не собрался).
+        crimeHoldTick();
+        crimeCourtTick();
         for (const x of sim.people) {
             if (x.legalStatus !== 'В тюрьме' || x.courtTried) continue;
             const judge = sim.people.find((q) => (q.role || '').includes('Страж') && q.hp > 0) ||
                 sim.people.find((q) => q.hp > 0 && isAdult(q)) || null;
-            crimeCourt(judge, x);
-            x.courtTried = true;
+            const opened = crimeOpenCourt(x, judge);
+            if (!opened) {
+                const days = crimeSentenceDays(x, 0, 0);
+                crimeApplySentence(x, days, judge, null);
+                addChronicle(`⚖️ Сход не собрался — ${x.name} судят заочно: ${days} дн.`);
+            }
         }
         // побег и помилование: отдельные решения, не каждый шаг мира
         crimeEscapeTick();

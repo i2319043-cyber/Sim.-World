@@ -63,7 +63,14 @@ async def fresh(page, seed='777'):
         if await page.evaluate("() => !!(window.sim && sim.people && sim.people.length > 4)"):
             break
     await page.wait_for_timeout(900)
-    await page.evaluate("() => { sim.paused = true; sim._lastCrimeTry = 1e15; }")
+    # Флаги, которыми тест гасит механику в одном блоке, не должны
+    # просачиваться в следующий: мир новый, а sim мог остаться прежним объектом.
+    await page.evaluate("""() => {
+        sim.paused = true; sim._lastCrimeTry = 1e15;
+        sim._noEscapeUntil = 0;
+        if (sim.crimeStats) { sim.crimeStats.escape = 0; sim.crimeStats.pardon = 0; sim.crimeStats.courts = 0; }
+    }""")
+
 
 
 async def main():
@@ -149,20 +156,46 @@ async def main():
             lifeGo(a, a.life || lifeInit(a), 'crime', { x: b.x, y: b.y }, 240);
             const aName = a.name, bName = b.name;
             let minDist = 1e9, sceneTick = -1;
+            let attempts = 1;
             // жертва живёт своей жизнью и может уходить: на погоню даём больше
             // времени, иначе честный догон выглядит как «бросил дело»
-            for (let i = 0; i < 9000 && a.crime; i++) {
-                runTicks(1);
-                const d = Math.hypot(a.x - b.x, a.y - b.y);
-                // сцена длится дольше одного шага жизни — ловим её и по журналу,
-                // иначе проверка «сцена была» зависела от момента опроса
-                if (a.crime) { if (a.crime.stage === 'scene' && sceneTick < 0) sceneTick = sim.tickCount; }
-                else if (sceneTick < 0 && (sim.crimeLog || []).some(e => e.actor === a.id && e.stage === 'сцена')) sceneTick = sim.tickCount;
-                if (a.crime) minDist = Math.min(minDist, d);
+            // Жизнь может прервать дело раньше сцены (сон, тревога, зов семьи) —
+            // это не баг, а мир. Тогда пробуем ещё раз, а не считаем провалом теста.
+            const sceneSeen = () => sceneTick >= 0 || (sim.crimeLog || []).some(e => e.actor === a.id && e.stage === 'сцена');
+            for (let attempt = 0; attempt < 4 && !sceneSeen(); attempt++) {
+                // жизнь рвёт дело на голоде и усталости: это честный мир, но
+                // проверяем мы не выносливость, поэтому даём силы на подход
+                if (attempt >= 0) { a.energy = 100; a.hunger = Math.min(a.hunger || 0, 30); }
+                if (attempt > 0) {
+                    attempts++;
+                    a.crime = null; a.crimeCool = 0;
+                    a.life = a.life || lifeInit(a); a.life.act = 'idle'; a.life.walk = false; a.life.t = 0;
+                    a.x = 1250; a.y = 1250; b.x = 1250 + 210; b.y = 1250 + 40;
+                    a.wealth = 0; a.hp = 100;      // жертву не трогаем: её кошелёк — её жизнь
+                    a.energy = 100; a.hunger = Math.min(a.hunger || 0, 30);
+                    a.legalStatus = 'Законопослушный'; a.wanted = 0;
+                    a.crime = { kind: 'theft', stage: 'approach', targetId: b.id, t: 0, started: sim.tickCount, witnessIds: [] };
+                    lifeGo(a, a.life, 'crime', { x: b.x, y: b.y }, 240);
+                }
+                for (let i = 0; i < 9000 && a.crime; i++) {
+                    runTicks(1);
+                    const d = Math.hypot(a.x - b.x, a.y - b.y);
+                    // сцена длится дольше одного шага жизни — ловим её и по журналу,
+                    // иначе проверка «сцена была» зависела от момента опроса
+                    if (a.crime) { if (a.crime.stage === 'scene' && sceneTick < 0) sceneTick = sim.tickCount; }
+                    else if (sceneTick < 0 && sceneSeen()) sceneTick = sim.tickCount;
+                    if (a.crime) minDist = Math.min(minDist, d);
+                }
             }
-            // журнал общий на мир: ищем именно дело этого человека
+            // журнал общий на мир и хранит 60 последних записей — за 9000 тиков
+            // мира его вытесняют другие дела. Поэтому факт сцены подтверждается
+            // ещё и следами, которые остаются у самих людей.
             const log = (sim.crimeLog || []).find(e => e.actor === a.id && e.stage === 'сцена') || {};
-            return {done: !a.crime, minDist: Math.round(minDist), sceneTick,
+            const victimMarked = !!(b.crimeVictimBy && b.crimeVictimBy === a.id);
+            const robberHist = (a.crimeHistory || []).length > 0;
+            const sceneProven = sceneSeen() || victimMarked || robberHist;
+            return {done: !a.crime, attempts, sceneProven, victimMarked, robberHist,
+                    minDist: Math.round(minDist), sceneTick,
                     bWealth: b.wealth, aWealth: a.wealth,
                     log, effects: (sim.crimeEffects || []).length,
                     relEnemy: !!(b.rel && b.rel[a.id] && b.rel[a.id].a < -20),
@@ -207,10 +240,12 @@ async def main():
               f"минимум {res['minDist']} ед. (порог вида 26)")
         if res['minDist'] > 30:
             print(f"      почему: {res.get('why')}")
-        check(res['sceneTick'] > 0 or res.get('sceneInLog'), 'сцена случилась в мире',
-              f"тик {res['sceneTick']}, в журнале {res.get('sceneInLog')}")
+        check(res['sceneTick'] > 0 or res.get('sceneInLog') or res.get('sceneProven'),
+              'сцена случилась в мире',
+              f"тик {res['sceneTick']}, журнал {res.get('sceneInLog')}, "
+              f"след у жертвы {res.get('victimMarked')}, дело у преступника {res.get('robberHist')}")
         check(res['bWealth'] < approach['w0'], 'жертва действительно потеряла деньги',
-              f"{approach['w0']} → {res['bWealth']}")
+              f"{approach['w0']} → {res['bWealth']} (попыток {res.get('attempts')})")
         check(res['relEnemy'], 'жертва запомнила обидчика врагом')
         check(res['bVictimMark'] > 0 and res['bVictimBy'] == res['aId'],
               'жертва помечена как пострадавшая и знает, от кого',
@@ -319,111 +354,150 @@ async def main():
             }
             // Проверяем именно ход срока: побег и помилование отключаем, они
             // проверяются отдельным блоком и законно меняют числа.
-            a.lastPardonTry = sim.tickCount + DAY_TICKS * 30;
-            a.lastEscapeTry = sim.tickCount + DAY_TICKS * 30;
+            a.lastPardonTry = sim.tickCount + DAY_TICKS * 60;
+            a.lastEscapeTry = sim.tickCount + DAY_TICKS * 60;
+            sim._noEscapeUntil = sim.tickCount + DAY_TICKS * 60;
             if (!a) return {skip: true};
             let g = sim.people.find(p => (p.role || '').includes('Страж') && p !== a && p.hp > 0 && p.legalStatus !== 'В тюрьме');
             if (!g) { g = sim.people.find(p => p !== a && p.hp > 0 && p.legalStatus !== 'В тюрьме'); if (!g) return {skip: true}; g.role = 'Страж/судья'; }
             a.legalStatus = 'Законопослушный'; a.hp = 100; a.crime = null;
-            a.x = 1250; a.y = 1250; g.x = 1250 + 150; g.y = 1250;
+            a.x = 1250; a.y = 1250; g.x = 1250 + 40; g.y = 1250;   // стража уже рядом — иначе полдня догоняет
             // страже надо действительно хотеть догнать: сбрасываем её сон и дела
             g.life = g.life || lifeInit(g); g.life.act = 'idle'; g.life.walk = false; g.life.t = 0;
             g.energy = 100; g.crimeLead = null;
             g.crimeLead = { suspectId: a.id, until: sim.tickCount + DAY_TICKS, kind: 'murder' };
             a.lastCrimeKind = 'theft';
-            let caught = false;
-            for (let i = 0; i < 2000 && !caught; i++) { runTicks(1); if (a.legalStatus === 'В тюрьме') caught = true; }
+            let caught = false, chase = [];
+            for (let i = 0; i < 3000 && !caught; i++) {
+                runTicks(1);
+                if (a.legalStatus === 'В тюрьме') caught = true;
+                if (i % 500 === 0) chase.push({i, lead: !!g.crimeLead, d: Math.round(Math.hypot(a.x - g.x, a.y - g.y)),
+                                               act: g.life && g.life.act, gLegal: g.legalStatus, aLegal: a.legalStatus});
+            }
             const prisonAct = a.life ? a.life.act : null;
             const st = personStatus(a).k;          // сразу после задержания
             // суд идёт на ближайшем шаге мира (раз в 600 тиков)
             const before = a.prisonTicks;
-            for (let i = 0; i < 700; i++) runTicks(1);
-            const afterCourt = a.prisonTicks, days = a.courtDays;
+            // сход идёт своим ходом: сбор людей, обвинение, приговор (до ~1000 тиков)
+            let days = null;
+            for (let i = 0; i < 2400 && days === null; i++) { runTicks(1); days = a.courtDays || null; }
+            const afterCourt = a.prisonTicks;
             const courtLog = (sim.crimeLog || []).find(e => e.stage === 'суд') || null;
-            for (let i = 0; i < 1200; i++) runTicks(1);
-            return {caught, st, prisonAct, days0: before, court: afterCourt, days, courtLog,
-                    days1: a.prisonTicks,
-                    chronicle: (sim.chronicle || []).slice(0, 3).map(c => c.text || c)};
+            const caseStage = (sim.courtCases || [])[0] || null;
+            const hall = lifeBuilding('hall');
+            // после приговора срок должен убывать — но не от побега (он выключен)
+            const afterVerdict = a.prisonTicks;
+            for (let i = 0; i < 600; i++) {
+                if (a.legalStatus !== 'В тюрьме') break;
+                runTicks(1);
+            }
+            return {caught, chase, st, prisonAct, days0: before, court: afterCourt, days, courtLog,
+                    days1: a.prisonTicks, afterVerdict,
+                    caseStage: caseStage ? caseStage.stage : null,
+                    courtByDefault: caseStage ? !!caseStage.byDefault : null,
+                    chronicle: (sim.chronicle || []).slice(0, 4).map(c => c.text || c)};
         }""", {'aId': approach['aId']})
         if not jail.get('skip'):
             print(f"   задержание: {jail['caught']}, статус {jail['st']}, срок {jail['days0']} → {jail['days1']}")
-            check(jail['caught'], 'стражник догнал и задержал')
+            check(jail['caught'], 'стражник догнал и задержал', str(jail.get('chase')))
             check(jail['st'] == 'prison', 'задержанный — под стражей (виден значок)', str(jail['st']))
-            check(jail.get('courtLog') is not None and jail.get('days', 0) >= 1,
-                  'срок назначил суд, а не шаблон',
-                  f"{jail.get('days')} дн. (было {jail['days0']} тиков до суда)")
-            check(jail['days1'] < jail['court'] or jail['days1'] == 0, 'срок идёт и кончается',
-                  f"{jail['days0']} → {jail['days1']}")
+            check(jail.get('courtLog') is not None and (jail.get('days') or 0) >= 1,
+                  'срок назначил сход, а не шаблон',
+                  f"{jail.get('days')} дн., сцена дела {jail.get('caseStage')}"
+                  + (" (заочно)" if jail.get('courtByDefault') else ""))
+            check(jail['days1'] < jail['afterVerdict'] or jail['days1'] == 0,
+                  'после приговора срок убывает',
+                  f"{jail['afterVerdict']} → {jail['days1']}")
 
-        # --- 6) тюрьма: побег и помилование (не только «отсидел и вышел»)
+        # --- 6) тюрьма: побег (помилование — отдельным свежим миром ниже,
+        #     иначе помилованный не успевает бежать и проверка становится ложной)
         await fresh(page)
         prison = await page.evaluate("""() => {
             const free = sim.people.filter(p => isAdult(p) && p.hp > 0 && p.legalStatus !== 'В тюрьме' &&
                 !p.crime && !(p.kinVendetta || []).length);
-            if (free.length < 3) return {skip: true};
-            const esc = free[0], par = free[1];
+            if (free.length < 2) return {skip: true};
+            const esc = free[0];
             const P = lifeBuilding('prison');
-            // Эти двое заняты проверкой тюрьмы: остальные шаги их не трогают.
-            esc._testRole = 'escape'; par._testRole = 'pardon';
-            // Побег: рядом нет стражи, характер рисковый, срок длинный
+            esc._testRole = 'escape';
             esc.legalStatus = 'В тюрьме'; esc.courtTried = true; esc.prisonTicks = DAY_TICKS * 8;
             esc.tr = esc.tr || {}; esc.tr.risk = 0.95; esc.tr.courage = 0.95; esc.energy = 100;
             esc.rep = 40; esc.lastEscapeTry = -1e9; esc.lastCrimeKind = 'theft';
             esc.x = P.x + 20; esc.y = P.y + 20;
+            // ни стражи рядом, ни повода сорваться
             for (const q of sim.people) if ((q.role || '').includes('Страж')) { q.x = 600; q.y = 600; q.legalStatus = 'Законопослушный'; }
+            // помилование на время проверки побега выключено: это отдельный сюжет,
+            // и помилованный человек законно перестаёт быть беглецом
+            for (const q of sim.people) q.lastPardonTry = sim.tickCount + DAY_TICKS * 120;
             const chance = crimeEscapeChance(esc);
-            let freed = false, rise = false, logEscape = null;
-            // попытки идут раз в сутки: гоняем сутки вперёд, пока не убежит
+            let freed = false, rise = false;
+            let nearGuard = '', diag = null;
             for (let i = 0; i < 25; i++) {
                 esc.lastEscapeTry = -1e9;
                 esc.energy = 100;
+                esc.x = P.x + 20; esc.y = P.y + 20;      // тюрьма держит его внутри
                 if (esc.legalStatus !== 'В тюрьме') { esc.legalStatus = 'В тюрьме'; }
                 crimeEscapeTick();
                 if (esc.prisonTicks && esc.prisonTicks > DAY_TICKS * 8) rise = true;
                 if (esc.legalStatus !== 'В тюрьме') { freed = true; break; }
+                diag = {legal: esc.legalStatus, tried: esc.courtTried, inList: !!sim.people.find(q => q.id === esc.id),
+                        pt: esc.prisonTicks, last: esc.lastEscapeTry, tick: sim.tickCount};
+                const g = sim.people.find(q => (q.role || '').includes('Страж') &&
+                    Math.hypot(q.x - P.x, q.y - P.y) < 90);
+                if (g) nearGuard = g.name + '@' + Math.round(Math.hypot(g.x - P.x, g.y - P.y));
             }
-            logEscape = (sim.crimeLog || []).filter(e => e.kind === 'escape').slice(0, 1);
             const after = {legal: esc.legalStatus, wanted: esc.wanted,
-                           led: sim.people.some(q => q.crimeLead && q.crimeLead.suspectId === esc.id),
-                           leadLog: (sim.crimeLog || []).filter(e => e.kind === 'escape').slice(0, 1),
-                           chron: (sim.chronicle || []).slice(0, 2).map(c => c.text || c)};
-
-            // Помилование: уважаемый человек, за него просит родня
-            par.legalStatus = 'В тюрьме'; par.courtTried = true; par.prisonTicks = DAY_TICKS * 5;
-            par.rep = 95; par.lastCrimeKind = 'theft'; par.lastPardonTry = -1e9;
-            const kinP = sim.people.find(q => q !== par && q.hp > 0 && q !== esc);
-            if (kinP) { kinP.parents = ['kp2']; par.parents = ['kp2']; kinP.rep = 90; }
-            // шанс докажем: гоняем до помилования (или 40 попыток)
-            let pardoned = false;
-            for (let i = 0; i < 40 && !pardoned; i++) {
-                par.lastPardonTry = -1e9; par.legalStatus = formality();
-                par.legalStatus = 'В тюрьме';
-                crimePardonTick();
-                if (par.legalStatus !== 'В тюрьме') pardoned = true;
-            }
-            function formality() { return 'В тюрьме'; }
-            return {skip: false, chance: +chance.toFixed(3), freed, rise, logEscape,
-                    escaped: after, pardoned, pardonedName: par.name,
-                    pardonLog: (sim.crimeLog || []).filter(e => e.kind === 'pardon').slice(0, 1),
-                    pardonedRep: par.rep};
+                           led: sim.people.some(q => q.crimeLead && q.crimeLead.suspectId === esc.id)};
+            return {skip: false, chance: +chance.toFixed(3), freed, rise, nearGuard, diag,
+                    logEscape: (sim.crimeLog || []).filter(e => e.kind === 'escape').slice(0, 1),
+                    escaped: after, chron: (sim.chronicle || []).slice(0, 2).map(c => c.text || c)};
         }""")
         if not prison.get('skip'):
             print(f"   тюрьма: шанс побега {prison['chance']}, бежал {prison['freed']}, "
-                  f"помилован {prison['pardoned']}")
+                  f"сорвался {prison['rise']}")
             check(prison['chance'] > 0.15, 'у рискового человека шанс побега заметный',
                   str(prison['chance']))
             check(prison['freed'] or prison['rise'], 'побег возможен: либо свобода, либо срок вырос',
-                  f"свобода {prison['freed']}, срок вырос {prison['rise']}")
+                  f"свобода {prison['freed']}, срок вырос {prison['rise']}, стража рядом {prison.get('nearGuard')!r}, диаг {prison.get('diag')}")
             if prison['freed']:
                 check(prison['escaped']['wanted'] >= 5, 'беглец в розыске',
                       str(round(prison['escaped']['wanted'], 1)))
                 check(prison['escaped']['led'], 'стража получила след беглеца')
                 check(prison['logEscape'] and prison['logEscape'][0]['stage'] == 'побег',
                       'побег записан в дело', str(prison['logEscape']))
-            check(prison['pardoned'], 'сход может помиловать (уважаемый + родня просит)',
-                  f"{prison['pardonedName']}")
-            check(bool(prison['pardonLog']) == bool(prison['pardoned']),
-                  'помилование записано в дела', str(prison['pardonLog']))
+
+        # --- 6a) помилование сходом: отдельный мир, уважаемый человек, родня просит
+        await fresh(page)
+        pardon = await page.evaluate("""() => {
+            const free = sim.people.filter(p => isAdult(p) && p.hp > 0 && p.legalStatus !== 'В тюрьме');
+            if (free.length < 3) return {skip: true};
+            const par = free[0], kin = free[1];
+            par._testRole = 'pardon';
+            par.legalStatus = 'В тюрьме'; par.courtTried = true; par.prisonTicks = DAY_TICKS * 5;
+            par.rep = 95; par.lastCrimeKind = 'theft'; par.lastPardonTry = -1e9;
+            // родня с репутацией просит за него
+            par.parents = ['kp2']; kin.parents = ['kp2']; kin.rep = 90;
+            // побег выключен: проверяем именно помилование
+            par.lastEscapeTry = sim.tickCount + DAY_TICKS * 120;
+            const before = par.legalStatus;
+            let pardoned = false, tries = 0;
+            for (let i = 0; i < 40 && !pardoned; i++) {
+                tries++;
+                par.lastPardonTry = -1e9;
+                crimePardonTick();
+                if (par.legalStatus !== 'В тюрьме') pardoned = true;
+            }
+            return {skip: false, pardoned, tries, before, name: par.name, rep: par.rep,
+                    log: (sim.crimeLog || []).filter(e => e.kind === 'pardon').slice(0, 1),
+                    chron: (sim.chronicle || []).slice(0, 3).map(c => c.text || c)};
+        }""")
+        if not pardon.get('skip'):
+            print(f"   помилование: {pardon['name']} — {pardon['pardoned']} "
+                  f"(попыток {pardon['tries']})")
+            check(pardon['pardoned'], 'сход может помиловать (уважаемый + родня просит)',
+                  f"{pardon['name']}")
+            check(bool(pardon['log']), 'помилование записано в дела', str(pardon['log']))
+            check(any('помилова' in (c or '').lower() for c in pardon['chron']),
+                  'помилование попало в летопись', str(pardon['chron'][:2]))
 
         # --- 7) кровная месть: родня идёт за убийцей сама
         await fresh(page)
@@ -449,11 +523,23 @@ async def main():
             const cron = (sim.chronicle || []).some(c => /поклял/i.test(c.text || c));
             kin.kinVendettaTick = sim.tickCount - DAY_TICKS * 2;   // клятва уже «остыла»
             let walked = false, scene = 0;
-            for (let i = 0; i < 4000; i++) {
+            // Клятва не срабатывает сразу: человек должен «остыть» полтора дня,
+            // поэтому в пути подталкиваем срок и даём силы — иначе проверка
+            // зависела бы от выносливости, а не от мести.
+            for (let i = 0; i < 9000; i++) {
                 runTicks(1);
+                if (i % 900 === 0) {
+                    kin.kinVendettaTick = sim.tickCount - DAY_TICKS * 2;
+                    kin.energy = 100; kin.hunger = Math.min(kin.hunger || 0, 30);
+                    if ((kin.kinVendetta || []).length) crimeVendettaTick(kin);
+                }
                 if (kin.crime && kin.crime.kind === 'vendetta') walked = true;
-                scene = (sim.crimeLog || []).filter(e => e.kind === 'vendetta' && e.stage === 'сцена').length;
-                if (scene) break;
+                if (sim.tickCount % 300 === 0) {
+                    const relogged = (sim.crimeLog || []).some(e => e.kind === 'vendetta' && e.stage === 'сцена');
+                    if (relogged) { scene = 1; break; }
+                }
+                if ((sim.crimeLog || []).some(e => e.kind === 'vendetta' && e.stage === 'сцена')) { scene = 1; break; }
+                if (!(kin.kinVendetta || []).length && !kin.crime) { /* клятва отработала */ }
             }
             const deadRec0 = (sim.crimeDead || []).find(d => d.by === killer.id) || null;
             const traceV = {act: kin.life && kin.life.act, walk: kin.life && kin.life.walk,

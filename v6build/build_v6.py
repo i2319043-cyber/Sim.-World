@@ -524,7 +524,13 @@ sub("crimes-cardhtml-def",
 sub("crimes-speed",
     "        const sp = (p.preg ? 0.34 : adult ? 0.45 : 0.38) * (sim.weather === 'Снег' ? 0.85 : 1);",
     "        const sp0 = (p.preg ? 0.34 : adult ? 0.45 : 0.38) * (sim.weather === 'Снег' ? 0.85 : 1);\n"
-    "        const sp = (L.act === 'crime' || L.act === 'pursue') ? sp0 * 1.45 : sp0;")
+    "        // На дело и в погоню идут быстрее; тот, кто УХОДИТ от погони (погоня\n"
+    "        // идёт по его следу, он не идёт ни на кого), тоже прибавляет, но меньше.\n"
+    "        // Раньше у всех была одна скорость, и преступник физически не мог ни\n"
+    "        // догнать жертву, ни настигнуть убегающего: дело бросалось «само».\n"
+    "        const hunted = L.act !== 'pursue' && sim.people.some((q) => q !== p && q.crimeLead &&\n"
+    "            q.crimeLead.suspectId === p.id && q.crimeLead.until > sim.tickCount);\n"
+    "        const sp = (L.act === 'crime' || L.act === 'pursue') ? sp0 * 1.45 : hunted ? sp0 * 1.25 : sp0;")
 
 io.open(OUT, "w", encoding="utf-8").write(s)
 print("правок:", n, "| размер:", round(len(s) / 1024), "КБ | md5:", hashlib.md5(s.encode("utf-8")).hexdigest())

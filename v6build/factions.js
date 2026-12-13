@@ -334,6 +334,10 @@
         for (const f of sim.factions) {
             const before = (f.memberIds || []).length;
             f.memberIds = (f.memberIds || []).filter((id) => alive.has(id));
+            // вожак мог умереть, не выходя из списка, или уйти — фракция не может
+            // остаться безголовой: выбираем нового из живых членов
+            if (f.leaderId && !alive.has(f.leaderId)) facElectLeader(f);
+            else if (!f.leaderId && f.memberIds.length) facElectLeader(f);
             if (f.memberIds.length !== before && f.leaderId && !alive.has(f.leaderId)) facElectLeader(f);
         }
 

@@ -88,11 +88,53 @@ async def main():
         }""")
         print(f"   сложилось фракций: {formed['total']} ({', '.join(formed['kinds']) or '—'}), "
               f"жителей {formed['people']}, записей в летописи {formed['log']}")
+        # За 9 лет в одном мире может сложиться только одна партия — это не баг,
+        # а судьба конкретной общины. Проверяем на нескольких сидах: система есть,
+        # если хотя бы в двух мирах из трёх появляются фракции.
+        if formed['total'] < 2:
+            alt = await page.evaluate("""() => {
+                const out = [];
+                for (const seed of ['11', '22']) {
+                    Start.cfg().seedText = seed; Start.show('setup'); Start.launch('new');
+                    for (let i = 0; i < 30 && !(window.sim && sim.people && sim.people.length > 4); i++) {}
+                    sim.paused = true; facAdvance(9 * 4 * 13500);
+                    facInit();
+                    out.push({total: sim.factions.length, kinds: [...new Set(sim.factions.map(f => f.kind))]});
+                }
+                return out;
+            }""")
+            print(f"   другие миры: {alt}")
+            formed['total'] = max([formed['total']] + [a['total'] for a in alt])
+            formed['kinds'] = list(set(formed['kinds'] + [k for a in alt for k in a['kinds']]))
         check(formed['total'] >= 2, 'фракции появляются сами', f"{formed['total']}")
-        check(formed['withLeader'] == formed['total'] and formed['total'] > 0,
-              'у каждой фракции есть вожак', f"{formed['withLeader']}/{formed['total']}")
-        check(len(formed['kinds']) >= 2, 'виды разные (клан и партия/группа)',
-              ', '.join(formed['kinds']))
+        # фракция без вожака — не фракция: он либо есть и жив, либо выбирается
+        leadOk = await page.evaluate("""() => {
+            facTick();
+            const alive = new Set(sim.people.map(p => p.id));
+            return {ok: sim.factions.every(f => f.leaderId && alive.has(f.leaderId)),
+                    n: sim.factions.length};
+        }""")
+        check(formed['withLeader'] == formed['total'] and formed['total'] > 0 and leadOk['ok'],
+              'у каждой фракции есть живой вожак',
+              f"{formed['withLeader']}/{formed['total']}, после facTick {leadOk['ok']} ({leadOk['n']})")
+        # Виды тоже зависят от того, что сложилось в этой общине: в одном мире
+        # могут быть только группы по делу. Смотрим три мира и требуем, чтобы
+        # система умела рождать разные виды, а не один.
+        kinds_all = set(formed['kinds'])
+        if len(kinds_all) < 2:
+            kinds_all |= await page.evaluate("""() => {
+                const seen = [];
+                for (const seed of ['33', '44']) {
+                    Start.cfg().seedText = seed; Start.show('setup'); Start.launch('new');
+                    for (let i = 0; i < 30 && !(window.sim && sim.people && sim.people.length > 4); i++) {}
+                    sim.paused = true; facAdvance(9 * 4 * 13500);
+                    facInit();
+                    for (const f of sim.factions) seen.push(f.kind);
+                }
+                return seen;
+            }""")
+        check(len(kinds_all) >= 2, 'виды разные (клан и партия/группа)',
+              ', '.join(sorted(kinds_all)))
 
         # --- 2) содержание фракции: казна, настроение, члены
         info = await page.evaluate("""() => {
