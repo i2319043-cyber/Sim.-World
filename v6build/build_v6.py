@@ -154,8 +154,10 @@ sub("splashArt", '<canvas id="splashCanvas"></canvas>', '<canvas id="splashCanva
 # facTick/кражи и crimeWorldTick сосуществовали.
 CRIMES = io.open(os.path.join(os.path.dirname(__file__), "crimes.js"), encoding="utf-8").read()
 GRUDGES = io.open(os.path.join(os.path.dirname(__file__), "grudges.js"), encoding="utf-8").read()
+DEBTS = io.open(os.path.join(os.path.dirname(__file__), "debts.js"), encoding="utf-8").read()
 sub("crimes-def", "    function psyMeet(p, q, kind) {", CRIMES + "    function psyMeet(p, q, kind) {")
 sub("grudges-def", "    function psyMeet(p, q, kind) {", GRUDGES + "    function psyMeet(p, q, kind) {")
+sub("debts-def", "    function psyMeet(p, q, kind) {", DEBTS + "    function psyMeet(p, q, kind) {")
 
 # шаг преступления в жизни: подход и сцена идут через lifeStep
 sub("crimes-lifestep",
@@ -567,6 +569,25 @@ sub("grudges-tick",
 sub("grudges-card",
     "            ${crimeCardHtml(p)}${econCardHtml(p)}",
     "            ${crimeCardHtml(p)}${econCardHtml(p)}${(typeof grudgeCardHtml === 'function') ? grudgeCardHtml(p) : ''}")
+
+# ---------- 3n) долги и кабала ----------
+# Деньги были, а долга не было: нужда рождала кражу «сама по себе». Теперь
+# человек занимает, кредитор ждёт, а не вернул — идёт отрабатывать.
+sub("debts-day",
+    "        econHiring(sim.firms.filter((f) => !f.closed), adults);",
+    "        try { debtDay(); } catch (e) { console.error('долги:', e); }\n"
+    "        econHiring(sim.firms.filter((f) => !f.closed), adults);")
+
+sub("debts-card",
+    "            ${crimeCardHtml(p)}${econCardHtml(p)}${(typeof grudgeCardHtml === 'function') ? grudgeCardHtml(p) : ''}",
+    "            ${crimeCardHtml(p)}${econCardHtml(p)}${(typeof grudgeCardHtml === 'function') ? grudgeCardHtml(p) : ''}"
+    "${(typeof debtCardHtml === 'function') ? debtCardHtml(p) : ''}")
+
+# кабала — это действие в мире: человек уходит работать на двор кредитора
+sub("debts-bondtick",
+    "        if (L.act === 'idle') lifeDecide(p, adult, L);",
+    "        if (typeof debtBondTick === 'function' && p.bond && debtBondTick(p)) { if (L.walk) lifeWalk(p, adult, L); return; }\n"
+    "        if (L.act === 'idle') lifeDecide(p, adult, L);")
 
 io.open(OUT, "w", encoding="utf-8").write(s)
 print("правок:", n, "| размер:", round(len(s) / 1024), "КБ | md5:", hashlib.md5(s.encode("utf-8")).hexdigest())
