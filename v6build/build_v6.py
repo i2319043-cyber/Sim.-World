@@ -589,5 +589,37 @@ sub("debts-bondtick",
     "        if (typeof debtBondTick === 'function' && p.bond && debtBondTick(p)) { if (L.walk) lifeWalk(p, adult, L); return; }\n"
     "        if (L.act === 'idle') lifeDecide(p, adult, L);")
 
+# ---------- 3o) prefers-reduced-motion: спокойный режим для всего мира ----------
+# Раньше настройка гасила только пульс значков. Вода продолжала течь, облака
+# плыть, жители и звери — дышать и покачиваться. Для тех, кому движение мешает,
+# это главное, а не значки.
+sub("reduced-water",
+    "                V.water.material.map.offset.x += dt * 0.014;\n                V.water.material.map.offset.y += dt * 0.007;",
+    "                if (!V6_REDUCED) {\n"
+    "                    V.water.material.map.offset.x += dt * 0.014;\n"
+    "                    V.water.material.map.offset.y += dt * 0.007;\n"
+    "                }")
+
+sub("reduced-clouds-acc",
+    "            get water() { return V.water; },",
+    "            get water() { return V.water; },\n"
+    "            get clouds() { return V.clouds; },")
+
+sub("reduced-clouds",
+    "                    c.position.x += dt * (6 + (i % 3) * 2.4);",
+    "                    if (!V6_REDUCED) c.position.x += dt * (6 + (i % 3) * 2.4);")
+
+sub("reduced-people-bob",
+    "                const bob = Math.sin(sim.tickCount * 0.07 + (p.id.charCodeAt(2) || 7)) * 2.4;",
+    "                const bob = V6_REDUCED ? 0 : Math.sin(sim.tickCount * 0.07 + (p.id.charCodeAt(2) || 7)) * 2.4;")
+
+sub("reduced-animals",
+    "                const breathe = (1 - Math.min(1, mv)) * Math.sin((now || 0) * 0.0016 + (S.seed || 1)) * 0.035;",
+    "                const breathe = V6_REDUCED ? 0 : (1 - Math.min(1, mv)) * Math.sin((now || 0) * 0.0016 + (S.seed || 1)) * 0.035;")
+
+sub("reduced-animals-bob",
+    "                const bob = Math.abs(Math.sin(S.phase || 0)) * Math.min(1, mv) * baseW * 0.05;",
+    "                const bob = V6_REDUCED ? 0 : Math.abs(Math.sin(S.phase || 0)) * Math.min(1, mv) * baseW * 0.05;")
+
 io.open(OUT, "w", encoding="utf-8").write(s)
 print("правок:", n, "| размер:", round(len(s) / 1024), "КБ | md5:", hashlib.md5(s.encode("utf-8")).hexdigest())

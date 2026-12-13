@@ -1,4 +1,4 @@
-подход: 214 → 4 ед., сцена на тике 395
-кража: деньги 40 → 32, розыск 0.8
-само собой: 42 дел, виды ['escape', 'theft', 'court', 'arrest', 'burglary', 'pardon']
-статистика: {'theft': 8, 'burglary': 1, 'mugging': 2, 'assault': 1, 'rape': 0, 'murder': 2, 'escape': 10, 'courts': 33, 'pardon': 5}
+подход: 214 → 6 ед., сцена на тике 457
+кража: деньги 40 → 23.4, розыск 0.8
+само собой: 40 дел, виды ['escape', 'court', 'arrest', 'theft', 'burglary', 'pardon']
+статистика: {'theft': 10, 'burglary': 4, 'mugging': 0, 'assault': 1, 'rape': 0, 'murder': 2, 'escape': 19, 'courts': 50, 'pardon': 1}

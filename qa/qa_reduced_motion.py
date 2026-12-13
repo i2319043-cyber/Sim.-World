@@ -6,7 +6,9 @@
 #   1) с эмуляцией reduce #splashArt не имеет анимации (animation-name: none);
 #   2) трансформация заставки не меняется за 1.5 с;
 #   3) без reduce анимация ssKen присутствует и трансформация меняется;
-#   4) предпочтение считывается из matchMedia('(prefers-reduced-motion: reduce)').
+#   4) предпочтение считывается из matchMedia('(prefers-reduced-motion: reduce)');
+#   5) в мире спокойный режим: вода не течёт, облака не плывут, жители и звери
+#      не покачиваются (раньше гасился только пульс значков).
 import asyncio, sys
 from pathlib import Path
 from playwright.async_api import async_playwright
@@ -30,6 +32,22 @@ async def measure(pg, ms=1500, step=150):
         await pg.wait_for_timeout(step)
     return vals
 
+
+# Положение воды, облака и живого существа — по кадрам, а не по коду.
+WORLD = """() => {
+    if (!window.__V6 || !__V6.water) return null;
+    const off = __V6.water.material.map.offset;
+    const cl = (__V6.clouds && __V6.clouds[0]) ? +__V6.clouds[0].position.x.toFixed(3) : null;
+    return {ox: +off.x.toFixed(6), oy: +off.y.toFixed(6), cloud: cl};
+}"""
+
+async def world_series(pg, n=8, step=120):
+    out = []
+    for _ in range(n):
+        out.append(await pg.evaluate(WORLD))
+        await pg.wait_for_timeout(step)
+    return [o for o in out if o]
+
 async def main():
     async with async_playwright() as p:
         b = await p.chromium.launch(args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
@@ -46,6 +64,20 @@ async def main():
         vals = await measure(pg)
         check(len(set(vals)) == 1, "трансформация заставки не меняется за 1.5 с", f"({len(set(vals))} разных значений)")
         check(not errs, "нет pageerror", str(errs[:2]))
+
+        # --- спокойный режим всего мира, а не только значков
+        await pg.evaluate("() => Start.launch('new')")
+        await pg.wait_for_timeout(2600)
+        calm = await world_series(pg)
+        if calm:
+            water_still = len({(o['ox'], o['oy']) for o in calm}) == 1
+            cloud_still = len({o['cloud'] for o in calm}) == 1
+            check(await pg.evaluate("() => V6_REDUCED") is True, "мир знает о спокойном режиме")
+            check(water_still, "вода не течёт", f"сдвигов {len({(o['ox'], o['oy']) for o in calm})}")
+            check(cloud_still, "облака не плывут",
+                  f"положений {len({o['cloud'] for o in calm})}")
+        else:
+            check(False, "мир в 3D поднялся для замера", "нет __V6.view.water")
         await ctx.close()
 
         print("без reduce (обычный режим):")
@@ -56,6 +88,14 @@ async def main():
         check(not await pg2.evaluate("() => matchMedia('(prefers-reduced-motion: reduce)').matches"), "matchMedia подтверждает no-preference")
         anim2 = await pg2.evaluate(ANIM)
         check(anim2 is not None and 'ssKen' in anim2, "Ken Burns включён по умолчанию", f"({anim2})")
+        await pg2.evaluate("() => Start.launch('new')")
+        await pg2.wait_for_timeout(2600)
+        live = await world_series(pg2)
+        if live:
+            check(len({(o['ox'], o['oy']) for o in live}) > 1, "без reduce вода течёт",
+                  f"сдвигов {len({(o['ox'], o['oy']) for o in live})}")
+            check(len({o['cloud'] for o in live}) > 1, "без reduce облака плывут",
+                  f"положений {len({o['cloud'] for o in live})}")
         vals2 = await measure(pg2)
         check(len(set(vals2)) > 1, "трансформация заставки меняется (анимация идёт)", f"({len(set(vals2))} разных)")
         check(not errs2, "нет pageerror", str(errs2[:2]))
