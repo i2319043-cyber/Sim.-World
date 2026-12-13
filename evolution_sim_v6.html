@@ -5636,6 +5636,7 @@ three/build/three.module.js:
         // Убитые уходят из sim.people на cullDead — а родне нужен сам факт
         // смерти и виновник. Держим короткий список последних убитых.
         if (!Array.isArray(sim.crimeDead)) sim.crimeDead = [];
+        if (sim.crimeStats && sim.crimeStats.escape === undefined) sim.crimeStats.escape = 0;
     }
 
     // Насколько человек вообще склонен к преступлению прямо сейчас.
@@ -5837,6 +5838,8 @@ three/build/three.module.js:
             witnesses: witnesses.length });
         sim.crimeStats[C.kind] = (sim.crimeStats[C.kind] || 0) + 1;
         p.wanted = Math.min(10, (p.wanted || 0) + K.w * 0.8);
+        // пик розыска: арест обнуляет wanted, но «насколько его искали» — факт
+        p.crimeWantedPeak = Math.max(p.crimeWantedPeak || 0, p.wanted);
         sim.crimeIndex = Math.min(100, (sim.crimeIndex || 0) + K.w * 0.9);
         // точка на карте: место преступления видно в 3D
         crimeInit();
@@ -6029,6 +6032,107 @@ three/build/three.module.js:
     // смотрит на само дело и на то, как человека знают: убийство — до 12 дней,
     // кража — до 3; уважаемого человека с хорошей репутацией судят мягче,
     // а при повторном деле — строже. На суде могут вступиться родные жертвы.
+    // ---- Побег из тюрьмы ------------------------------------------------
+    // Сидящий не просто ждёт срок: раз в сутки он решает, бежать ли. Шанс
+    // зависит от характера (риск, смелость) и от того, насколько строг срок.
+    // Побег не отменяет розыск: стража узнаёт и идёт по следу, а срок растёт.
+    function crimeEscapeChance(p) {
+        const tr = p.tr || {};
+        const risk = tr.risk !== undefined ? tr.risk : 0.5;
+        const courage = tr.courage !== undefined ? tr.courage : 0.5;
+        const days = Math.max(1, (p.prisonTicks || 0) / DAY_TICKS);
+        let k = 0.10 + risk * 0.18 + courage * 0.12;
+        k += Math.min(0.18, days * 0.02);            // долгий срок толкает на побег
+        if (p.rep && p.rep > 70) k *= 0.6;            // уважаемый рискует меньше
+        if (p.energy < 25) k *= 0.5;
+        return Math.max(0.02, Math.min(0.55, k));
+    }
+
+    function crimeEscapeTick() {
+        crimeInit();
+        for (const p of sim.people) {
+            if (p.legalStatus !== 'В тюрьме' || !p.courtTried) continue;
+            if (sim.tickCount - (p.lastEscapeTry || -1e9) < DAY_TICKS) continue;
+            p.lastEscapeTry = sim.tickCount;
+            if (Math.random() > crimeEscapeChance(p)) continue;
+            const prison = lifeBuilding('prison');
+            // побег удаётся, если рядом нет стражи; иначе его возвращают
+            const guard = sim.people.find((q) => (q.role || '').includes('Страж') &&
+                q.hp > 0 && q.legalStatus !== 'В тюрьме' && Math.hypot(q.x - prison.x, q.y - prison.y) < 90);
+            if (guard) {
+                p.prisonTicks = Math.round((p.prisonTicks || 0) * 1.5);
+                recordPersonCausalEvent(p, 20, `${guard.name} поймал(а) на побеге`, guard.name, 9.0);
+                psyImpulse(p, 'fear', 20); psyImpulse(p, 'shame', 20);
+                addChronicle(`🔒 ${p.name} пытался(ась) бежать — ${guard.name} вернул(а) обратно. Срок увеличен.`);
+                crimeLog({ kind: 'escape', actor: p.id, actorName: p.name, target: guard.id, targetName: guard.name,
+                    stage: 'побег сорвался', result: 'срок ×1.5', place: { x: Math.round(p.x), y: Math.round(p.y) } });
+                continue;
+            }
+            // удалось: он вне тюрьмы, но в розыске
+            p.legalStatus = 'Законопослушный';
+            p.prisonTicks = 0;
+            p.courtTried = false;
+            p.escapedFrom = { kind: p.lastCrimeKind || 'theft', at: sim.tickCount };
+            p.wanted = Math.min(10, Math.max(p.wanted || 0, 5.5));
+            p.crimeCool = sim.tickCount + DAY_TICKS * 2;
+            p.x = prison.x + (Math.random() < 0.5 ? -70 : 70);
+            p.y = prison.y + 40 + Math.random() * 40;
+            sim.crimeStats.escape = (sim.crimeStats.escape || 0) + 1;
+            recordPersonCausalEvent(p, 23, 'Бежал(а) из-под стражи', 'Стража', 9.4);
+            psyImpulse(p, 'hope', 25); psyImpulse(p, 'fear', 30);
+            addChronicle(`🏃 ${p.name} бежал(а) из-под стражи. Стража ищет.`);
+            crimeLog({ kind: 'escape', actor: p.id, actorName: p.name, target: null, targetName: 'Стража',
+                stage: 'побег', result: 'на свободе, в розыске', place: { x: Math.round(p.x), y: Math.round(p.y) } });
+            // Стража должна получить след ВСЕГДА. Раньше искали любого стражника
+            // с hp>0 — если он сам сидел в тюрьме, след пропадал.
+            let g = sim.people.find((q) => (q.role || '').includes('Страж') && q.hp > 0 && q.legalStatus !== 'В тюрьме');
+            if (!g) g = sim.people.find((q) => (q.role || '').includes('Страж') && q.hp > 0);
+            if (!g) {
+                const adult = sim.people.find((q) => q.hp > 0 && isAdult(q) && q.legalStatus !== 'В тюрьме');
+                if (adult) { adult.role = 'Страж/судья'; g = adult; }
+            }
+            if (g) g.crimeLead = { suspectId: p.id, until: sim.tickCount + DAY_TICKS * 1.6, kind: 'escape' };
+        }
+    }
+
+    // ---- Помилование ----------------------------------------------------
+    // Сход может простить: за прежние заслуги и по просьбе родни. Это не
+    // «отмена наказания по умолчанию»: помилование — событие с именами,
+    // и оно остаётся в памяти и у помилованного, и у того, кто просил.
+    function crimePardonTick() {
+        crimeInit();
+        for (const x of sim.people) {
+            if (x.legalStatus !== 'В тюрьме' || !x.courtTried) continue;
+            if (sim.tickCount - (x.lastPardonTry || -1e9) < DAY_TICKS * 1.2) continue;
+            x.lastPardonTry = sim.tickCount;
+            const rep = x.rep || 50;
+            const kin = sim.people.find((q) => q !== x && q.hp > 0 && isRelative(q, x) && (q.rep || 50) > 55);
+            let chance = rep > 78 ? 0.22 : rep > 62 ? 0.12 : rep < 25 ? 0.02 : 0.05;
+            if (kin) chance += 0.10;
+            if ((x.lastCrimeKind === 'murder' || x.lastCrimeKind === 'rape')) chance *= 0.3;
+            if (Math.random() > chance) continue;
+            const who = kin || sim.people.find((q) => (q.role || '').includes('Страж') && q.hp > 0) || null;
+            x.legalStatus = 'Законопослушный';
+            x.prisonTicks = 0;
+            x.courtTried = false;
+            x.pardoned = (x.pardoned || 0) + 1;
+            const prison = lifeBuilding('prison');
+            x.x = prison.x + 34; x.y = prison.y + 44;
+            recordPersonCausalEvent(x, 23, `Помилован(а) сходом${who ? ' по просьбе ' + who.name : ''}`, who ? who.name : 'Сход', 9.1);
+            psyImpulse(x, 'hope', 30); psyImpulse(x, 'shame', 15);
+            if (who && who !== x) {
+                recordPersonCausalEvent(who, 17, `Просил(а) за ${x.name}`, x.name, 7.8);
+                const r = relGet(x, who.id, true); r.a = Math.min(100, r.a + 30); r.en = 0;
+            }
+            addChronicle(`🕊️ ${x.name} помилован(а) сходом${who ? ` — за него(неё) просил(а) ${who.name}` : ''}.`);
+            crimeLog({ kind: 'pardon', actor: x.id, actorName: x.name, target: who ? who.id : null,
+                targetName: who ? who.name : 'Сход', stage: 'помилование', result: 'на свободе',
+                place: { x: Math.round(x.x), y: Math.round(x.y) } });
+            if (!sim.crimeStats.pardon) sim.crimeStats.pardon = 0;
+            sim.crimeStats.pardon += 1;
+        }
+    }
+
     function crimeCourt(judge, x) {
         if (!x || x.legalStatus !== 'В тюрьме') return null;
         const K = CRIME_KINDS[x.lastCrimeKind] || CRIME_KINDS.theft;
@@ -6200,6 +6304,9 @@ three/build/three.module.js:
             crimeCourt(judge, x);
             x.courtTried = true;
         }
+        // побег и помилование: отдельные решения, не каждый шаг мира
+        crimeEscapeTick();
+        crimePardonTick();
         // стражи идут по следу
         for (const g of sim.people) {
             if ((g.role || '').includes('Страж') && g.crimeLead) crimeGuardTick(g);
@@ -7775,7 +7882,8 @@ three/build/three.module.js:
         const dx = L.x - p.x, dy = L.y - p.y, d = Math.hypot(dx, dy);
         if (L.act === 'hunt' && d < 90) { const w = lifeFindWild(L.wid); if (w && !(w.pause > 60)) w.pause = 120; }
         if (d <= (L.act === 'hunt' || L.act === 'court' || L.act === 'social' || L.act === 'share' ? 22 : 5)) { lifeArrive(p, L); return; }
-        const sp = (p.preg ? 0.34 : adult ? 0.45 : 0.38) * (sim.weather === 'Снег' ? 0.85 : 1);
+        const sp0 = (p.preg ? 0.34 : adult ? 0.45 : 0.38) * (sim.weather === 'Снег' ? 0.85 : 1);
+        const sp = (L.act === 'crime' || L.act === 'pursue') ? sp0 * 1.45 : sp0;
         const nx = Math.max(80, Math.min(WORLD_SIZE - 80, p.x + dx / d * sp)), ny = Math.max(80, Math.min(WORLD_SIZE - 80, p.y + dy / d * sp));
         if (isLandAt(nx, ny)) { p.x = nx; p.y = ny; }
         else if (isLandAt(nx, p.y)) p.x = nx;
