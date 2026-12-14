@@ -19,7 +19,7 @@ BUILD = ["engine.js", "build_v6.py", "make_release.py", "crimes.js", "factions.j
          "painted_manifest.js", "people_manifest.js",
          "animals_manifest.js", "splash_uri.txt", "three.min.js", "package.json", "package-lock.json"]
 QA_GLOB = ["qa/*.py", "qa/*contact*.png", "qa/v6_epoch_summary.txt", "qa/v6_tree_slopes.txt", "qa/v6_depth_check.txt", "qa/v6_badges_check.txt", "qa/v6_factions_check.txt", "qa/v6_crimes_check.txt",
-           "qa/v6_grudges_check.txt", "qa/v6_debts_check.txt"]
+           "qa/v6_grudges_check.txt", "qa/v6_debts_check.txt", "qa/v6_hud_check.txt"]
 
 
 def add(z, path, arc):

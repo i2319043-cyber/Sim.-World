@@ -128,6 +128,17 @@ async def main():
         check(mob['font'] >= 9.5, 'шрифт на телефоне ещё читается', f"{mob['font']} px")
 
         check(len(errors) == 0, 'нет pageerror', str(errors[:1]))
+
+        t = info['texts']
+        txt = ("панель #worldBrief, этап 41\n"
+               f"размер {info['w']}x{info['h']} px в ({info['x']},{info['y']})\n"
+               f"люди {t['wbPeople'].strip()}\nвозраст {t['wbAge'].strip()}\n"
+               f"еда {t['wbFood'].strip()} · настрой {t['wbMood'].strip()} · "
+               f"стадия {t['wbStage'].strip()} · криминал {t['wbCrime'].strip()} · "
+               f"{t['wbPeace'].strip()}\n"
+               f"через 40 дней: возраст {before.strip()} -> {after['age'].strip()}\n"
+               f"телефон 390 px: ширина {mob['w']}, правый край {mob['right']}, шрифт {mob['font']}\n")
+        (ROOT / 'qa' / 'v6_hud_check.txt').write_text(txt, encoding='utf-8')
         await browser.close()
 
     print(f"\nитог: {ok} ok, {fail} fail")
