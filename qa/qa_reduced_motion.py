@@ -33,6 +33,21 @@ async def measure(pg, ms=1500, step=150):
     return vals
 
 
+async def differs_while_running(pg, seconds=2.5, step=0.25):
+    """Дождаться, пока трансформация реально изменится.
+
+    Раньше брали фиксированные 10 сэмплов по 150 мс: на загруженной машине
+    анимация не успевала сдвинуться, и тест «падал» на живой анимации.
+    Теперь ждём по времени, а не по числу кадров.
+    """
+    first = await pg.evaluate(T)
+    for _ in range(int(seconds / step)):
+        await pg.wait_for_timeout(int(step * 1000))
+        if await pg.evaluate(T) != first:
+            return True
+    return False
+
+
 # Положение воды, облака и живого существа — по кадрам, а не по коду.
 WORLD = """() => {
     if (!window.__V6 || !__V6.water) return null;
@@ -96,8 +111,8 @@ async def main():
                   f"сдвигов {len({(o['ox'], o['oy']) for o in live})}")
             check(len({o['cloud'] for o in live}) > 1, "без reduce облака плывут",
                   f"положений {len({o['cloud'] for o in live})}")
-        vals2 = await measure(pg2)
-        check(len(set(vals2)) > 1, "трансформация заставки меняется (анимация идёт)", f"({len(set(vals2))} разных)")
+        moved = await differs_while_running(pg2)
+        check(moved, "трансформация заставки меняется (анимация идёт)", "ждём по времени, не по кадрам")
         check(not errs2, "нет pageerror", str(errs2[:2]))
         await ctx2.close()
         await b.close()

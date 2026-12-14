@@ -621,5 +621,67 @@ sub("reduced-animals-bob",
     "                const bob = Math.abs(Math.sin(S.phase || 0)) * Math.min(1, mv) * baseW * 0.05;",
     "                const bob = V6_REDUCED ? 0 : Math.abs(Math.sin(S.phase || 0)) * Math.min(1, mv) * baseW * 0.05;")
 
+# ---------- 3p) читаемость значков и постоянная панель сводки ----------
+# 1) Значки состояний. Текстура рисуется в системе 64×64 и раньше ставилась на
+#    13 px — детали (личико, значок дела) смазывались в кашу. Теперь базовый
+#    размер крупнее, а толщина обводки и черт растёт вместе с ним, чтобы
+#    рисунок оставался контурным, а не «жирным».
+sub("badge-px",
+    "                const pxBase = zoomNow > 1.15 ? 18 : 13;",
+    "                const pxBase = zoomNow > 1.15 ? 26 : 19;")
+
+sub("badge-max",
+    "                let sc = Math.min(pxTarget * worldPerPx, H * 1.25);",
+    "                let sc = Math.min(pxTarget * worldPerPx, H * 1.9);")
+
+# 2) Панель сводки: постоянная, сбоку от миникарты. Жителей, время от
+#    сотворения мира, еда, настрой, эпоха, поселение, криминал, война.
+#    Данные уже считаются в updateAllUi — здесь только показ.
+sub("hud-summary-css",
+    "        #miniClock { font-size: 12px;",
+    "        #worldBrief { display: flex; flex-direction: column; gap: 1px; min-width: 168px; padding: 7px 10px;\n"
+    "            border-radius: 13px; background: rgba(8,15,31,.66); border: 1px solid rgba(255,255,255,.18);\n"
+    "            backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); font-size: 11px; line-height: 1.45;\n"
+    "            color: #cbd5e1; box-shadow: 0 8px 26px rgba(0,0,0,.45); }\n"
+    "        #worldBrief .wb-row { display: flex; justify-content: space-between; gap: 10px; }\n"
+    "        #worldBrief .wb-row b { color: #e2e8f0; font-weight: 700; }\n"
+    "        #worldBrief .wb-title { font-weight: 800; font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: #6ee7b7; margin-bottom: 1px; }\n"
+    "        body.cinema-mode #worldBrief, body.ss-open #worldBrief { display: none; }\n"
+    "        @media (max-width: 767px) { #worldBrief { min-width: 132px; padding: 5px 8px; font-size: 10px; } }\n"
+    "        #miniClock { font-size: 12px;")
+
+sub("hud-summary-dom",
+    '    <div id="miniWrap"><canvas id="miniMap" width="336" height="336"></canvas><div id="miniClock"></div></div>',
+    '    <div id="miniWrap"><canvas id="miniMap" width="336" height="336"></canvas>\n'
+    '        <div id="worldBrief">\n'
+    '            <div class="wb-title">Сводка мира</div>\n'
+    '            <div class="wb-row"><span>👥 Жителей</span><b id="wbPeople">—</b></div>\n'
+    '            <div class="wb-row"><span>🎂 Возраст мира</span><b id="wbAge">—</b></div>\n'
+    '            <div class="wb-row"><span>🍖 Еда</span><b id="wbFood">—</b></div>\n'
+    '            <div class="wb-row"><span>😊 Настрой</span><b id="wbMood">—</b></div>\n'
+    '            <div class="wb-row"><span>🏘️ Поселение</span><b id="wbStage">—</b></div>\n'
+    '            <div class="wb-row"><span>⚖️ Криминал</span><b id="wbCrime">—</b></div>\n'
+    '            <div class="wb-row"><span>⚔️ Мир</span><b id="wbPeace">—</b></div>\n'
+    '        </div>\n'
+    '        <div id="miniClock"></div></div>')
+
+# наполнение панели — в конце updateAllUi, где уже посчитаны avgMorale и stageSpec
+sub("hud-summary-fill",
+    "        const eliteCount = sim.people.filter((p) => p.socialClass.includes('элита')).length;",
+    "        // панель сводки: то, что нужно постоянно и без ухода вглубь\n"
+    "        try {\n"
+    "            // «Возраст мира» — в понятиях самой игры: день от сотворения,\n"
+    "            // год и сезон. Выдуманные «месяцы по 30 дней» путали с сезонами.\n"
+    "            const days = Math.floor(sim.tickCount / DAY_TICKS);\n"
+    "            setText('wbPeople', `${sim.people.length} • 👶 ${kids}`);\n"
+    "            setText('wbAge', `день ${days} · Г${sim.year} ${SEASONS[sim.seasonIndex].toLowerCase()}`);\n"
+    "            setText('wbFood', `${Math.round(sim.resources.food)}`);\n"
+    "            setText('wbMood', `${avgMorale}%`);\n"
+    "            setText('wbStage', `${stageSpec.level}/6`);\n"
+    "            setText('wbCrime', `${Math.round(sim.crimeIndex)}%`);\n"
+    "            setText('wbPeace', sim.war?.active ? '⚔️ война' : 'мир');\n"
+    "        } catch (e) {}\n"
+    "        const eliteCount = sim.people.filter((p) => p.socialClass.includes('элита')).length;")
+
 io.open(OUT, "w", encoding="utf-8").write(s)
 print("правок:", n, "| размер:", round(len(s) / 1024), "КБ | md5:", hashlib.md5(s.encode("utf-8")).hexdigest())

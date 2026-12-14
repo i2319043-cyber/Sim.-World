@@ -121,6 +121,15 @@
         /* ====== МИНИКАРТА И ЧАСЫ ====== */
         #miniWrap { position: fixed; left: 348px; top: calc(var(--hdr-h, 150px) + 4px); z-index: 25; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
         #miniMap { width: 168px; height: 168px; border-radius: 16px; border: 1px solid rgba(255,255,255,.28); box-shadow: 0 8px 26px rgba(0,0,0,.45), 0 0 0 3px rgba(8,15,31,.55); background: #0c3468; cursor: crosshair; touch-action: none; display: block; }
+        #worldBrief { display: flex; flex-direction: column; gap: 1px; min-width: 168px; padding: 7px 10px;
+            border-radius: 13px; background: rgba(8,15,31,.66); border: 1px solid rgba(255,255,255,.18);
+            backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); font-size: 11px; line-height: 1.45;
+            color: #cbd5e1; box-shadow: 0 8px 26px rgba(0,0,0,.45); }
+        #worldBrief .wb-row { display: flex; justify-content: space-between; gap: 10px; }
+        #worldBrief .wb-row b { color: #e2e8f0; font-weight: 700; }
+        #worldBrief .wb-title { font-weight: 800; font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: #6ee7b7; margin-bottom: 1px; }
+        body.cinema-mode #worldBrief, body.ss-open #worldBrief { display: none; }
+        @media (max-width: 767px) { #worldBrief { min-width: 132px; padding: 5px 8px; font-size: 10px; } }
         #miniClock { font-size: 12px; font-weight: 700; color: #e2e8f0; padding: 5px 11px; border-radius: 99px; background: rgba(8,15,31,.62); border: 1px solid rgba(255,255,255,.18); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); white-space: nowrap; }
         body.cinema-mode #miniWrap, body.ss-open #miniWrap { display: none; }
         @media (max-width: 767px) { #miniWrap { left: auto; right: 8px; align-items: flex-end; } #miniMap { width: 104px; height: 104px; border-radius: 12px; } #miniClock { font-size: 11px; padding: 4px 9px; } }
@@ -347,7 +356,18 @@
     </div>
 
 
-    <div id="miniWrap"><canvas id="miniMap" width="336" height="336"></canvas><div id="miniClock"></div></div>
+    <div id="miniWrap"><canvas id="miniMap" width="336" height="336"></canvas>
+        <div id="worldBrief">
+            <div class="wb-title">Сводка мира</div>
+            <div class="wb-row"><span>👥 Жителей</span><b id="wbPeople">—</b></div>
+            <div class="wb-row"><span>🎂 Возраст мира</span><b id="wbAge">—</b></div>
+            <div class="wb-row"><span>🍖 Еда</span><b id="wbFood">—</b></div>
+            <div class="wb-row"><span>😊 Настрой</span><b id="wbMood">—</b></div>
+            <div class="wb-row"><span>🏘️ Поселение</span><b id="wbStage">—</b></div>
+            <div class="wb-row"><span>⚖️ Криминал</span><b id="wbCrime">—</b></div>
+            <div class="wb-row"><span>⚔️ Мир</span><b id="wbPeace">—</b></div>
+        </div>
+        <div id="miniClock"></div></div>
 
     <button id="cinemaRestoreBtn" type="button" class="glass-btn px-3 py-1.5 text-xs font-semibold items-center gap-1.5">
         <span>👁️</span>
@@ -13677,6 +13697,19 @@ three/build/three.module.js:
             <div class="rounded-lg bg-slate-900/45 border border-white/10 p-1.5">👪 Рожд./смертей: <b>${sim.stats.births}/${sim.stats.deaths}</b></div>
         `);
 
+        // панель сводки: то, что нужно постоянно и без ухода вглубь
+        try {
+            // «Возраст мира» — в понятиях самой игры: день от сотворения,
+            // год и сезон. Выдуманные «месяцы по 30 дней» путали с сезонами.
+            const days = Math.floor(sim.tickCount / DAY_TICKS);
+            setText('wbPeople', `${sim.people.length} • 👶 ${kids}`);
+            setText('wbAge', `день ${days} · Г${sim.year} ${SEASONS[sim.seasonIndex].toLowerCase()}`);
+            setText('wbFood', `${Math.round(sim.resources.food)}`);
+            setText('wbMood', `${avgMorale}%`);
+            setText('wbStage', `${stageSpec.level}/6`);
+            setText('wbCrime', `${Math.round(sim.crimeIndex)}%`);
+            setText('wbPeace', sim.war?.active ? '⚔️ война' : 'мир');
+        } catch (e) {}
         const eliteCount = sim.people.filter((p) => p.socialClass.includes('элита')).length;
         const syndCount = sim.people.filter((p) => p.inSyndicate || p.wanted > 0).length;
         setHtml(document.getElementById('classLawBreakdown'), `
@@ -16390,10 +16423,10 @@ window.__PAINTED_ANIMALS = {"deer_a": "data:image/png;base64,iVBORw0KGgoAAAANSUh
                 const zoomNow = clamp(sim.camera.zoom, 0.22, 5);
                 // вблизи лица должны читаться, на общем плане — не залеплять посёлок;
                 // в большой толпе чуть мельче, иначе значки сливаются
-                const pxBase = zoomNow > 1.15 ? 18 : 13;
+                const pxBase = zoomNow > 1.15 ? 26 : 19;
                 const pxTarget = pxBase * (1 + Math.min(1, Math.max(0, (sim.people.length - 30) / 60)) * 0.25);
                 const worldPerPx = (2 * camDist * Math.tan(23 * Math.PI / 180)) / viewH;
-                let sc = Math.min(pxTarget * worldPerPx, H * 1.25);
+                let sc = Math.min(pxTarget * worldPerPx, H * 1.9);
                 // На общем плане при 50+ жителях значки всё равно залепляли
                 // весь посёлок (сплошные белые кружки). Даём им разъехаться в
                 // стороны: у каждого жителя своё направление, величина — от id.
