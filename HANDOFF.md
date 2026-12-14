@@ -363,13 +363,18 @@ depth 10/0, horizon 8/0, factions 17/0 — **134 проверки, 0 прова�
 `qa/tree_slopes.py` — 1061 дерево, склоны 831, гребень 20 стланика, pageerror 0;
 `qa_v6_depth.py` 10/0.
 
-## Диск: последняя выдача (этап 40)
+## Диск: последняя выдача (этап 41)
 
 Папка `1tw9bw2okOci41NxjtnTdb3bsmB3hulGC`:
-* **APK** — `evolution-world.apk`, id `1kp1mIy2DooCV6tRuuTFsMrEa5zMFAF3n`, 1.68 МБ, md5 `3b9a5717748ffc8449df9ade87edf8e5`
-  (собран из сборки `bb97b10e`; предыдущий APK `1WHLisvTbyeib631V8wPV7-xJ8tlMGmI0` — этап 36).
-* **Архив** — `evolution_v6_lite_33.zip`, id `1tLiqJ34_TDjpvRa1W9FAo2OtCVv_faIp`, 5.2 МБ, 76 файлов
-  (предыдущий zip `1HnH_U-781mKu2GDwZj671mHGT5ZO87Dp`).
+* **APK** — `evolution-world_znachki_i_panel.apk`, id `1bb0roiITyG1_YCTISw-VE1bJ-mOI4uzK`, 1.68 МБ,
+  md5 `04b8f3c56423f898cd552080cf7901c1` (собран из сборки `27a8a879`, коммит CI `955c216`).
+  ВАЖНО: имя файла с суффиксом, потому что `upload_file` по имени `evolution-world.apk` падает на дубликат,
+  а без `content_mime_type` Диск заводит APK как `text/plain`. Всегда передавать
+  `content_mime_type='application/vnd.android.package-archive'` и уникальное имя.
+* **Архив** — `evolution_v6_lite_34_znachki_i_panel.zip`, id `1Z3yJBipxNooR3E214_w0wX9J4QtQ1ncV`,
+  5.27 МБ, 78 файлов (включает свежий `dist/evolution-world.apk`).
+* Прежние: APK этапа 40 `1kp1mIy2DooCV6tRuuTFsMrEa5zMFAF3n`, zip `1tLiqJ34_TDjpvRa1W9FAo2OtCVv_faIp`,
+  APK `1WHLisvTbyeib631V8wPV7-xJ8tlMGmI0` (этап 36).
 
 **Как получать APK в песочнице:** скачивание ассетов GitHub Release и artifact-архивов из песочницы
 рвётся (EOF от blob-хостов). Рабочий путь — запустить CI с `gh workflow run apk.yml --ref <ветка> -f commit_apk=true`:
