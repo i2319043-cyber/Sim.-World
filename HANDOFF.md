@@ -362,3 +362,16 @@ depth 10/0, horizon 8/0, factions 17/0 — **134 проверки, 0 прова�
 Лес на склонах и подводный склон были сделаны раньше (этапы 33–34) и **перепроверены**:
 `qa/tree_slopes.py` — 1061 дерево, склоны 831, гребень 20 стланика, pageerror 0;
 `qa_v6_depth.py` 10/0.
+
+## Диск: последняя выдача (этап 40)
+
+Папка `1tw9bw2okOci41NxjtnTdb3bsmB3hulGC`:
+* **APK** — `evolution-world.apk`, id `1kp1mIy2DooCV6tRuuTFsMrEa5zMFAF3n`, 1.68 МБ, md5 `3b9a5717748ffc8449df9ade87edf8e5`
+  (собран из сборки `bb97b10e`; предыдущий APK `1WHLisvTbyeib631V8wPV7-xJ8tlMGmI0` — этап 36).
+* **Архив** — `evolution_v6_lite_33.zip`, id `1tLiqJ34_TDjpvRa1W9FAo2OtCVv_faIp`, 5.2 МБ, 76 файлов
+  (предыдущий zip `1HnH_U-781mKu2GDwZj671mHGT5ZO87Dp`).
+
+**Как получать APK в песочнице:** скачивание ассетов GitHub Release и artifact-архивов из песочницы
+рвётся (EOF от blob-хостов). Рабочий путь — запустить CI с `gh workflow run apk.yml --ref <ветка> -f commit_apk=true`:
+он кладёт `dist/evolution-world.apk` в коммит, оттуда `git show <sha>:dist/evolution-world.apk > /tmp/evo.apk`.
+Репозиторий в API — `i2319043-cyber/Sim.-World` (с точкой! `Sim-World` даёт 404).
