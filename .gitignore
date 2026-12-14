@@ -11,3 +11,4 @@ android/.gradle/
 *.apk
 # исключение: копия собранного APK для выдачи (см. workflow apk.yml)
 !dist/evolution-world.apk
+evolution_v6_lite_34_*.zip
