@@ -1149,52 +1149,55 @@
             q.restore();
         }
 
-        // кадры походки (профиль): [край, проход, противоположный край, проход]
+        // Исходные клетки нарисованы в обе стороны, поэтому направление каждой
+        // профильной клетки указывается отдельно, а не предполагается общим.
         const WALK_SEQ = {
-            man: ['man_side', 'man_walk_b', 'man_walk_c', 'man_walk_b'],
-            woman: ['woman_side', 'woman_walk_b', 'woman_walk_a', 'woman_walk_b'],
-            child: ['child_side', 'child_walk_b', 'child_walk_a', 'child_walk_b']
+            man: ['man_walk_a', 'man_side', 'man_walk_b', 'man_side'],
+            woman: ['woman_walk_a', 'woman_side', 'woman_walk_b', 'woman_side'],
+            child: ['child_walk_a', 'child_side', 'child_walk_b', 'child_side']
         };
-        // анфас/спина: пока AI-кадров нет — мягкий фолбэк на базовую клетку (манифесты уже это умеют)
-        const WALK_SEQ_FB = {
-            man:   { front: ['man_front_a', 'man_front_b'],     back: ['man_back_a', 'man_back_b'] },
-            woman: { front: ['woman_front_a', 'woman_front_b'], back: ['woman_back_a', 'woman_back_b'] },
-            child: { front: ['child_front_a', 'child_front_b'], back: ['child_back_a', 'child_back_b'] }
-        };
+        const RIGHT_FACING_CELLS = new Set(['man_walk_b', 'man_walk_c', 'woman_walk_a']);
         function walkCellOf(base, S) {
-            const ph = S.phase || 0;
-            if (S.dir === 'side') return WALK_SEQ[base][Math.floor(ph * 0.8) & 3];
-            const seq = WALK_SEQ_FB[base] && WALK_SEQ_FB[base][S.dir];
-            if (!seq) return base + '_' + S.dir;
-            return seq[Math.floor(ph / Math.PI) & 1];
+            const dir = S.dir || 'front';
+            if ((S.mv || 0) < 0.15) return base + '_' + dir;
+            const step = Math.floor(((S.phase || 0) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) * 2 / Math.PI);
+            if (dir === 'side') return WALK_SEQ[base][step];
+            return [base + '_' + dir + '_a', base + '_' + dir,
+                    base + '_' + dir + '_b', base + '_' + dir][step];
         }
-        function walkFrameOf(S) { return Math.floor((S.phase || 0) * 0.8) & 3; }  // легаси, не используется
-        // плавный «доворот» корпуса: пружинная интерполяция вместо мгновенного зеркала
-        const TURN_FRAMES = 20;  // ≈ 0.33 с на 60 fps
-        function updateTurn(S, ndir, nface, dtFrames) {
-            if (S.dispDir === undefined) {
-                S.dispDir = ndir; S.dispFace = nface; S.tgtDir = ndir; S.tgtFace = nface; S.turnT = 1; S.turnLean = 0;
-                return;
-            }
-            if (ndir !== S.tgtDir || nface !== S.tgtFace) { S.tgtDir = ndir; S.tgtFace = nface; }
-            if ((S.tgtDir !== S.dispDir || S.tgtFace !== S.dispFace) && S.turnT >= 1) {
-                S.turnT = 0; S.fromDir = S.dispDir; S.fromFace = S.dispFace;
-                S.turnLean = ((S.tgtFace || 1) >= (S.fromFace || 1)) ? 1 : -1;
-            }
-            if (S.turnT < 1) {
-                S.turnT = Math.min(1, S.turnT + dtFrames / TURN_FRAMES);
-                if (S.turnT < 0.5) { S.dispDir = S.fromDir; S.dispFace = S.fromFace; }
-                else { S.dispDir = S.tgtDir; S.dispFace = S.tgtFace; }
-            }
+        function personCellFlip(cell, face) {
+            return (face > 0) !== RIGHT_FACING_CELLS.has(cell);
         }
-        function turnSquash(S) { return (S.turnT === undefined || S.turnT >= 1) ? 1 : Math.abs(Math.cos(Math.PI * S.turnT)); }
-        function turnLean(S)   { return (S.turnT === undefined || S.turnT >= 1) ? 0 : Math.sin(Math.PI * S.turnT) * 0.16 * (S.turnLean || 1); }
+        // Сохранение направления до конца искусственного разворота заставляло
+        // персонажа несколько кадров идти назад; ориентация следует движению сразу.
+        function updateTurn(S, ndir, nface) {
+            S.tgtDir = S.dispDir = ndir; S.tgtFace = S.dispFace = nface;
+            S.turnT = 1; S.turnLean = 0;
+        }
+        function turnSquash(S) { return 1; }
+        function turnLean(S) { return 0; }
+        function movementDirection(dx, dy, az, current, face) {
+            const vdx = dx * Math.cos(az) - dy * Math.sin(az);
+            const vty = dx * Math.sin(az) + dy * Math.cos(az);
+            const ax = Math.abs(vdx), ay = Math.abs(vty);
+            let dir = current || 'side';
+            if (dir === 'side' ? ay > ax * 1.12 : ay * 1.12 >= ax)
+                dir = vty >= 0 ? 'front' : 'back';
+            else dir = 'side';
+            // Даже при движении в глубину сохраняем знак горизонтальной
+            // проекции: у зверей пока только профильные исходные рисунки.
+            if (ax > 1e-7) face = vdx > 0 ? 1 : -1;
+            return { dir, face };
+        }
         // ---------- люди и звери (запекаем как билборды) ----------
+        function sleepingCell(p, S, base) {
+            return p.life && p.life.act === 'sleep' && !p.life.walk ? base + '_' + S.dir : walkCellOf(base, S);
+        }
         function personAppearanceKey(p, S, adult, warOn, tech) {
             const sleeping = p.life && p.life.act === 'sleep' && !p.life.walk;
             const base = !adult ? 'child' : (p.sex === 'Ж' ? 'woman' : 'man');
             const cell = sleeping ? 'sleep' : walkCellOf(base, S);
-            return [S.dir, cell, (S.dir === 'side' ? ((S.face || 1) > 0 ? 'f' : 'l') : ''), adult ? 'a' : 'k', sleeping ? 's' : '', p.faction || ''].join('#');
+            return [base, S.dir, cell, (S.dir === 'side' ? ((S.face || 1) > 0 ? 'f' : 'l') : ''), adult ? 'a' : 'k', sleeping ? 's' : '', p.faction || ''].join('#');
         }
         function ensurePerson(p) {
             let rec = V.people.get(p.id);
@@ -1242,7 +1245,9 @@
         function bakePerson(p, rec, S, adult, warOn, tech) {
             const q = rec.q;
             q.setTransform(1, 0, 0, 1, 0, 0); q.clearRect(0, 0, 160, 160);
-            const flip = S && S.dir === 'side' && (S.face || 1) > 0;   // клетка смотрит влево → разворачиваем
+            const base = !adult ? 'child' : (p.sex === 'Ж' ? 'woman' : 'man');
+            const cell = (p.life && p.life.act === 'sleep' && !p.life.walk) ? base + '_' + S.dir : walkCellOf(base, S);
+            const flip = S && S.dir === 'side' && personCellFlip(cell, S.face || 1);
             if (flip) { q.save(); q.translate(160, 0); q.scale(-1, 1); }
             drawPaintedPerson(p, q, S, adult, warOn);
             if (flip) q.restore();
@@ -1694,17 +1699,41 @@
             }
         }
 
+        // Повторные клетки берём из ограниченного кэша; каждому объекту
+        // остаётся собственная текстура, поэтому удаление соседа её не портит.
+        const personCellCache = new Map(), animalCellCache = new Map();
+        function cachedBake(cache, key, rec, bake, cacheable) {
+            let cv = cacheable && cache.get(key);
+            if (cv) {
+                rec.q.setTransform(1, 0, 0, 1, 0, 0);
+                rec.q.clearRect(0, 0, rec.cv.width, rec.cv.height);
+                rec.q.drawImage(cv, 0, 0);
+                rec.tex.needsUpdate = true;
+                return;
+            }
+            bake();
+            if (!cacheable) return;
+            cv = document.createElement('canvas'); cv.width = rec.cv.width; cv.height = rec.cv.height;
+            cv.getContext('2d').drawImage(rec.cv, 0, 0);
+            if (cache.size >= 256) cache.delete(cache.keys().next().value);
+            cache.set(key, cv);
+        }
         function syncPeople(now) {
             const warOn = !!sim.war?.active, tech = sim.weaponTech?.level || 1;
             const seen = new Set();
-            let bakes = 0;
             for (const p of sim.people) {
                 const S = personGfx(p);
                 const adult = isAdult(p);
                 const rec = ensurePerson(p);
                 rec.H = adult ? 34 : 24;
                 const key = personAppearanceKey(p, S, adult, warOn, tech);
-                if (key !== rec.key && bakes < 3) { bakePerson(p, rec, S, adult, warOn, tech); rec.key = key; bakes++; }
+                if (key !== rec.key) {
+                    const base = !adult ? 'child' : (p.sex === 'Ж' ? 'woman' : 'man');
+                    const cell = sleepingCell(p, S, base);
+                    cachedBake(personCellCache, key, rec, () => bakePerson(p, rec, S, adult, warOn, tech),
+                        !V.paintedPeopleLoading && !!(V.paintedPeople && V.paintedPeople[cell]));
+                    rec.key = key;
+                }
                 const sleeping = p.life && p.life.act === 'sleep' && !p.life.walk;
                 const ex = p.x, ez = p.y, ey = elevAt(ex, ez);
                 const mv = Math.max(0, Math.min(1, S.mv || 0));
@@ -1734,12 +1763,16 @@
         const ANIMAL_W = { deer: 30, boar: 29, rabbit: 16, wolf: 27, fox: 22, bird: 18, crow: 12 };
         function animalCellOf(w, S) {
             if (!ANIMAL_PAINTED[w.kind]) return null;  // bird/crow — пока процедурный фолбэк
+            if (S.dispDir !== 'side') {
+                const step = S.mv > 0.15 ? Math.floor(((S.phase || 0) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) * 4 / Math.PI) : 0;
+                return w.kind + '_' + S.dispDir + '_' + step;
+            }
             return Math.floor((S.phase || 0) / Math.PI) & 1 ? w.kind + '_b' : w.kind + '_a';
         }
         function animalKey(w) {
             const S = w._g;
             const cell = S ? (animalCellOf(w, S) || (Math.floor((w.ph || 0) * 1.4) % 9)) : '';
-            return [w.kind, S ? S.dispDir : 'side', S && S.dispFace > 0 ? 'f' : '', cell, w.mv > 0.3 ? 'mv' : 'st'].join('#');
+            return [w.kind, S ? S.dispDir : 'side', S && S.dispFace > 0 ? 'f' : 'l', cell, S && S.mv > 0.15 ? 'mv' : 'st'].join('#');
         }
         function ensureAnimal(w) {
             let rec = V.animals.get(w.id);
@@ -1759,11 +1792,18 @@
             const q = rec.q;
             q.setTransform(1, 0, 0, 1, 0, 0); q.clearRect(0, 0, 128, 80);
             const S = w._g;
-            const flip = S && S.dispDir === 'side' && (S.dispFace || 1) > 0;   // клетка смотрит влево → разворачиваем
+            const depthView = S && ANIMAL_PAINTED[w.kind] && S.dispDir !== 'side';
+            const flip = S && !depthView && S.dispDir === 'side' && (S.dispFace || 1) > 0;
             if (flip) { q.save(); q.translate(128, 0); q.scale(-1, 1); }
             const cell = S ? animalCellOf(w, S) : null;
             const img = cell && V.paintedAnimals && V.paintedAnimals[cell];
-            if (img) {
+            if (depthView) {
+                // Для анфаса/спины рисованных клеток нет. Используем направленный
+                // процедурный рисунок v5 с восемью фазами шага вместо ложного профиля.
+                const step = Number(cell.split('_').pop());
+                const view = { ...w, dir: S.dispDir, ph: step * Math.PI / 4, mv: S.mv > 0.15 ? 1 : 0 };
+                q.save(); q.scale(128 / 96, 80 / 64); drawAnimalFB(view, 44, 57, 13, q); q.restore();
+            } else if (img) {
                 q.drawImage(img, 0, 0, 128, 80);
             } else {
                 q.save(); q.scale(128 / 96, 80 / 64); drawAnimal(w, 44, 57, 13, q); q.restore();
@@ -1774,13 +1814,17 @@
         }
         function syncAnimals(now) {
             const seen = new Set();
-            let bakes = 0;
             for (const w of (gfx.wild || [])) {
                 if (w.gone) continue;
                 const S = w._g || animalGaitInit(w);
                 const rec = ensureAnimal(w);
                 const key = animalKey(w);
-                if (key !== rec.key && bakes < 3) { bakeAnimal(w, rec); rec.key = key; bakes++; }
+                if (key !== rec.key) {
+                    const cell = animalCellOf(w, S);
+                    cachedBake(animalCellCache, key, rec, () => bakeAnimal(w, rec),
+                        !V.paintedAnimalsLoading && !!(cell && ANIMAL_PAINTED[w.kind] && (S.dispDir !== 'side' || (V.paintedAnimals && V.paintedAnimals[cell]))));
+                    rec.key = key;
+                }
                 const baseW = ANIMAL_W[w.kind] || 22;
                 const baseH = baseW * 0.625;
                 const ey = elevAt(w.x, w.y);
@@ -1991,21 +2035,14 @@
                 const S = personGfx(p);
                 const ddx = p.x - S.rx, ddy = p.y - S.ry;
                 const dist = Math.hypot(ddx, ddy);
-                const moved = dist > 0.04;
+                const moved = dist > 0.0001 && !sim.paused;
                 const asleep = p.life && p.life.act === 'sleep' && !p.life.walk;
-                S.mv += ((moved && !sim.paused ? 1 : 0) - S.mv) * 0.18;
+                S.mv += ((moved && !sim.paused ? 1 : 0) - S.mv) * (1 - Math.pow(0.82, dtFrames));
                 let ndir = S.tgtDir || 'front', nface = S.tgtFace || 1;
                 if (moved) {
-                    S.vx += (ddx - S.vx) * 0.3; S.vy += (ddy - S.vy) * 0.3;
-                    // в систему камеры: vdx — экранная горизонталь (вправо), vty — «к камере» (вперёд)
-                    const vdx = S.vx * ca - S.vy * sa;
-                    const vty = S.vx * sa + S.vy * ca;
-                    const ax = Math.abs(vdx), ay = Math.abs(vty);
-                    const cur = S.tgtDir || 'side';
-                    if (cur === 'side') { if (ay > ax * 1.35) ndir = vty > 0 ? 'front' : 'back'; else ndir = 'side'; }
-                    else if (ax > ay * 1.35) ndir = 'side';
-                    else ndir = vty > 0 ? 'front' : 'back';
-                    if (Math.abs(vdx) > 0.02) nface = vdx > 0 ? 1 : -1;
+                    S.vx = ddx; S.vy = ddy;
+                    const heading = movementDirection(ddx, ddy, az, ndir, nface);
+                    ndir = heading.dir; nface = heading.face;
                     // частота шага от фактической скорости: медленно вброд по берегу, быстро на бегу
                     S.phase += dist * 0.28;
                     S.idleT = 0;
@@ -2042,19 +2079,13 @@
                 const S = w._g || animalGaitInit(w);
                 const ddx = w.x - S.rx, ddy = w.y - S.ry;
                 const dist = Math.hypot(ddx, ddy);
-                const moved = dist > 0.02;
-                S.mv += ((moved ? 1 : 0) - S.mv) * 0.12;
+                const moved = dist > 0.0001 && !sim.paused;
+                S.mv += ((moved ? 1 : 0) - S.mv) * (1 - Math.pow(0.88, dtFrames));
                 let ndir = S.tgtDir || 'side', nface = S.tgtFace || 1;
                 if (moved) {
-                    S.vx += (ddx - S.vx) * 0.25; S.vy += (ddy - S.vy) * 0.25;
-                    const vdx = S.vx * ca - S.vy * sa;
-                    const vty = S.vx * sa + S.vy * ca;
-                    const ax = Math.abs(vdx), ay = Math.abs(vty);
-                    const cur = S.tgtDir || 'side';
-                    if (cur === 'side') { if (ay > ax * 1.4) ndir = vty > 0 ? 'front' : 'back'; else ndir = 'side'; }
-                    else if (ax > ay * 1.4) ndir = 'side';
-                    else ndir = vty > 0 ? 'front' : 'back';
-                    if (Math.abs(vdx) > 0.02) nface = vdx > 0 ? 1 : -1;
+                    S.vx = ddx; S.vy = ddy;
+                    const heading = movementDirection(ddx, ddy, az, ndir, nface);
+                    ndir = heading.dir; nface = heading.face;
                     S.phase += dist * (ANIMAL_STRIDE[w.kind] || 0.3);
                     w.ph = S.phase;
                     S.idleT = 0;
